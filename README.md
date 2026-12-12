@@ -1,0 +1,40 @@
+# CPU Optimization Lab
+
+Исследование и инструменты для повышения игровой производительности существующего процессора
+(Xeon E5-2690 v3, Haswell-EP) без замены железа. Пример применения — ARK: Survival Ascended, но инструменты универсальные.
+
+**Текущий этап: 1 — исследование и диагностика только чтением.** Ничего в системе не меняется.
+
+| Путь | Что это |
+|---|---|
+| `docs/01-исследование.md` | Анализ технологий объединения ядер, патента Intel, турбо, планировщика, гипотезы |
+| `docs/02-план-экспериментов.md` | Матрица режимов A–L (+M, V), протокол замеров, откат, риски — **выполняется только после разрешения** |
+| `diag/Collect-Diagnostics.ps1` | Диагностика ПК (только чтение, без драйверов) → `diagnostics.json` |
+| `lab/analyze_frametimes.py` | Метрики кадров PresentMon и сравнение режимов → JSON / CSV / HTML |
+
+## Шаг 1. Диагностика (на ПК с Windows)
+
+```powershell
+# в простое (лучше от администратора — тогда доступно больше событий журнала)
+powershell -ExecutionPolicy Bypass -File .\diag\Collect-Diagnostics.ps1
+
+# в игре: зайдите в типичную сцену, затем (Alt+Tab) запустите и вернитесь в игру на 30 с
+powershell -ExecutionPolicy Bypass -File .\diag\Collect-Diagnostics.ps1 -LoadSeconds 30
+```
+Результат: `Документы\CPULab\diag-<дата>\diagnostics.json`. Дополнительно — журнал HWiNFO64 (Sensors-only → Logging) за те же 30 с:
+температуры, мощность пакета, флаги throttling, частота Uncore, тайминги памяти (этих данных без драйвера не получить).
+
+## Шаг 2. Быстрая проверка главной гипотезы (тоже без изменений системы)
+
+```
+PresentMon.exe --process_name ArkAscended.exe --output_file A_01.csv --timed 130 --terminate_after_timed
+python lab\analyze_frametimes.py A_01.csv --warmup 5 --tail 5 --out report\проверка
+```
+Колонка «GPUBusy/кадр»: ≥ 0,9 — упор в видеокарту (тогда проблема в настройках разрешения/апскейлера);
+≤ 0,75 — кадр ограничен CPU-потоком или синхронизацией.
+
+## Тесты анализатора
+
+```
+cd lab && python -m unittest discover -s tests
+```
