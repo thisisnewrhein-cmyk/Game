@@ -6,11 +6,11 @@ cd "$(dirname "$0")"
 VER=$(grep -m1 "^\$Version = " CPULab/Run-CPULab.ps1 | sed "s/.*'\(.*\)'.*/\1/")
 OUT=dist/CPULab
 rm -rf dist && mkdir -p "$OUT/lib" "$OUT/diag" "$OUT/tools" "$OUT/docs"
-cp CPULab/START.bat CPULab/Run-CPULab.ps1 CPULab/Rebuild-Report.ps1 CPULab/Compare-Results.ps1 CPULab/Experiment-H.ps1 CPULab/ПРОЧТИ.txt "$OUT/"
-cp CPULab/lib/CpuLab.cs CPULab/lib/Report.ps1 "$OUT/lib/"
+cp CPULab/START.bat CPULab/RESTORE.bat CPULab/Run-CPULab.ps1 CPULab/Rebuild-Report.ps1 CPULab/Compare-Results.ps1 CPULab/Power-Plan.ps1 CPULab/Affinity.ps1 CPULab/Restore-All.ps1 CPULab/ПРОЧТИ.txt "$OUT/"
+cp CPULab/lib/CpuLab.cs CPULab/lib/Numa.cs CPULab/lib/Report.ps1 CPULab/lib/Report22.ps1 CPULab/lib/Changes.ps1 CPULab/lib/Load.ps1 "$OUT/lib/"
 cp diag/Collect-Diagnostics.ps1 diag/Probe-CpuLab.ps1 "$OUT/diag/"
 cp docs/*.md "$OUT/docs/"
-printf 'Сюда можно положить PresentMon-*-x64.exe и/или портативный HWiNFO64.\r\n' > "$OUT/tools/README.txt"
+printf 'Сюда можно положить PresentMon-*-x64.exe, Coreinfo64.exe и/или портативный HWiNFO64.\r\n' > "$OUT/tools/README.txt"
 python3 - "$OUT" <<'PY'
 import os, sys
 root = sys.argv[1]

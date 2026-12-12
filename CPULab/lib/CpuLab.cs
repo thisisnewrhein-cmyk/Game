@@ -1,4 +1,4 @@
-// CPU Optimization Lab — вспомогательная библиотека (C# 5, совместима с Windows PowerShell 5.1).
+﻿// CPU Optimization Lab — вспомогательная библиотека (C# 5, совместима с Windows PowerShell 5.1).
 // Ничего не изменяет в системе: только чтение API Windows, нагрузка и привязка СОБСТВЕННЫХ потоков.
 using System;
 using System.Collections.Generic;
@@ -285,16 +285,16 @@ namespace CpuLab {
     public static long Mul = 3;
     public static long Sink;
 
-    static void PinTo(int lp) {
+    internal static void PinTo(int lp) {
       if (!Pin || lp < 0) return;
       Thread.BeginThreadAffinity();
       SetThreadAffinityMask(GetCurrentThread(), new UIntPtr(1UL << lp));
       SetThreadPriority(GetCurrentThread(), Priority);
     }
-    public static int Priority = 2; // THREAD_PRIORITY_HIGHEST; 0 — обычный (для длительной нагрузки, чтобы не вытеснять HWiNFO)
+    public static int Priority = 1; // THREAD_PRIORITY_ABOVE_NORMAL — не выше сборщика телеметрии (2.2); 0 — обычный (длительная нагрузка)
 
     // 16 зависимых IMUL r64 за итерацию; задержка IMUL на Haswell — 3 такта.
-    static long ImulChain(long iters, long m, long x) {
+    internal static long ImulChain(long iters, long m, long x) {
       for (long i = 0; i < iters; i++) {
         x *= m; x *= m; x *= m; x *= m; x *= m; x *= m; x *= m; x *= m;
         x *= m; x *= m; x *= m; x *= m; x *= m; x *= m; x *= m; x *= m;
@@ -434,7 +434,7 @@ namespace CpuLab {
       if (s.StartsWith("ark-") && s.Length > 4 && char.IsDigit(s[4])) return "ark";
       return s;
     }
-    static List<string> Split(string line) {
+    internal static List<string> Split(string line) {
       var res = new List<string>(); var sb = new StringBuilder(); bool q = false;
       for (int i = 0; i < line.Length; i++) {
         char ch = line[i];
@@ -480,6 +480,9 @@ namespace CpuLab {
     public double GpuBusyRatio = -1, CpuBusyRatio = -1; public string Bound = "", App = "", Error = "";
     public double SlowGpuBusyRatio = -1;   // медиана GPUBusy/время кадра среди 1% самых долгих кадров
     public int Hitches50; public double FirstHitchS = -1, LastHitchS = -1; // кадры > 50 мс и их время от начала
+    public int Hitches33, Hitches100; public double P95Ms;
+    // кадры > 33,3 мс: время от начала записи PresentMon (с), длительность (мс), GPUBusy/кадр, CPUBusy (мс) — для сопоставления с телеметрией
+    public double[] HitchAtS = new double[0], HitchMs = new double[0], HitchGpuRatio = new double[0], HitchCpuBusyMs = new double[0];
     public string PresentModes = "";
     public static readonly double[] Quantiles = { 50, 75, 90, 95, 97, 98, 99, 99.5, 99.8, 99.9, 100 };
     public double[] PercentileMs; // значения для Quantiles (для графика)
@@ -512,9 +515,10 @@ namespace CpuLab {
         int h = -1; string[] hdr = null;
         for (int i = 0; i < lines.Length && i < 50; i++) { var c = lines[i].Split(','); if (Find(c, FT) >= 0) { h = i; hdr = c; break; } }
         if (h < 0) { r.Error = "нет колонки времени кадра"; return r; }
+        int cT = Find(hdr, new[] { "TimeInMs", "TimeInSeconds" }); bool tSec = cT >= 0 && hdr[cT].Trim() == "TimeInSeconds";
         int cFt = Find(hdr, FT), cG = Find(hdr, GPU), cC = Find(hdr, CPU), cA = Find(hdr, new[] { "Application", "ProcessName" }), cM = Find(hdr, new[] { "PresentMode" });
         var modes = new Dictionary<string, int>();
-        var ft = new List<double>(); var g = new List<double>(); var cp = new List<double>();
+        var ft = new List<double>(); var g = new List<double>(); var cp = new List<double>(); var at = new List<double>();
         var ci = CultureInfo.InvariantCulture;
         for (int i = h + 1; i < lines.Length; i++) {
           var c = lines[i].Split(',');
@@ -523,6 +527,7 @@ namespace CpuLab {
           double v;
           if (!double.TryParse(c[cFt], NumberStyles.Float, ci, out v) || v <= 0 || double.IsNaN(v)) continue;
           ft.Add(v);
+          double tv; at.Add(cT >= 0 && c.Length > cT && double.TryParse(c[cT], NumberStyles.Float, ci, out tv) ? (tSec ? tv : tv / 1000.0) : double.NaN);
           if (cM >= 0 && c.Length > cM) { int mc; modes.TryGetValue(c[cM], out mc); modes[c[cM]] = mc + 1; }
           double gv; g.Add(cG >= 0 && c.Length > cG && double.TryParse(c[cG], NumberStyles.Float, ci, out gv) ? gv : double.NaN);
           double cv; cp.Add(cC >= 0 && c.Length > cC && double.TryParse(c[cC], NumberStyles.Float, ci, out cv) ? cv : double.NaN);
@@ -541,7 +546,7 @@ namespace CpuLab {
         int stut = 0; foreach (var v in f2) if (v > 2 * med) stut++;
         r.Frames = f2.Count; r.DurationS = dur; r.AvgFps = f2.Count / dur;
         r.Low1Fps = LowFps(d, 0.01); r.Low01Fps = LowFps(d, 0.001);
-        r.P50Ms = med; r.P99Ms = Pct(s, 99); r.P999Ms = Pct(s, 99.9); r.StutterPct = 100.0 * stut / f2.Count;
+        r.P50Ms = med; r.P95Ms = Pct(s, 95); r.P99Ms = Pct(s, 99); r.P999Ms = Pct(s, 99.9); r.StutterPct = 100.0 * stut / f2.Count;
         r.PercentileMs = new double[FrameStats.Quantiles.Length]; for (int q = 0; q < FrameStats.Quantiles.Length; q++) r.PercentileMs[q] = Pct(s, FrameStats.Quantiles[q]);
         if (g2.Count > f2.Count / 2) r.GpuBusyRatio = Median(g2) / med;
         if (c2.Count > f2.Count / 2) r.CpuBusyRatio = Median(c2) / med;
@@ -551,7 +556,19 @@ namespace CpuLab {
         for (int i = 0; i < Math.Max(1, idx.Count / 100); i++) if (!double.IsNaN(g[idx[i]])) slow.Add(g[idx[i]] / ft[idx[i]]);
         if (slow.Count > 0) r.SlowGpuBusyRatio = Median(slow);
         double tt = 0;
-        foreach (var i in keep) { tt += ft[i] / 1000.0; if (ft[i] > 50) { r.Hitches50++; if (r.FirstHitchS < 0) r.FirstHitchS = tt; r.LastHitchS = tt; } }
+        foreach (var i in keep) { tt += ft[i] / 1000.0; if (ft[i] > 50) { r.Hitches50++; if (r.FirstHitchS < 0) r.FirstHitchS = tt; r.LastHitchS = tt; } if (ft[i] > 33.34) r.Hitches33++; if (ft[i] > 100) r.Hitches100++; }
+        // время каждого тяжёлого кадра от начала записи (по столбцу времени, иначе — накоплением)
+        var hA = new List<double>(); var hM = new List<double>(); var hG = new List<double>(); var hC = new List<double>();
+        double acc2 = 0, t0 = double.NaN;
+        for (int i = 0; i < ft.Count; i++) {
+          acc2 += ft[i] / 1000.0;
+          if (double.IsNaN(t0) && !double.IsNaN(at[i])) t0 = at[i] - acc2;
+          if (ft[i] > 33.34 && keep.Count > 0 && i >= keep[0] && i <= keep[keep.Count - 1]) {
+            hA.Add(!double.IsNaN(at[i]) && !double.IsNaN(t0) ? at[i] - t0 : acc2); hM.Add(ft[i]);
+            hG.Add(double.IsNaN(g[i]) ? -1 : g[i] / ft[i]); hC.Add(double.IsNaN(cp[i]) ? -1 : cp[i]);
+          }
+        }
+        r.HitchAtS = hA.ToArray(); r.HitchMs = hM.ToArray(); r.HitchGpuRatio = hG.ToArray(); r.HitchCpuBusyMs = hC.ToArray();
         var ml = new List<string>(); foreach (var kv in modes) ml.Add(kv.Key + ": " + (100.0 * kv.Value / ft.Count).ToString("0.#", ci) + "%");
         r.PresentModes = string.Join("; ", ml.ToArray());
         r.Bound = r.GpuBusyRatio < 0 ? "нет GPUBusy" : r.GpuBusyRatio >= 0.90 ? "GPU" : r.GpuBusyRatio <= 0.75 ? "CPU/не-GPU" : "смешанное";

@@ -1,7 +1,8 @@
-# CPU Optimization Lab — построение единого HTML-отчёта из raw\ (результаты, pdh.csv, hwinfo.csv, PresentMon, nvidia-smi).
+﻿# CPU Optimization Lab — построение единого HTML-отчёта из raw\ (результаты, pdh.csv, hwinfo.csv, PresentMon, nvidia-smi).
 # Подключается из Run-CPULab.ps1; можно запустить отдельно: Rebuild-Report.ps1 <папка результатов>.
 
 $script:ci = [Globalization.CultureInfo]::InvariantCulture
+. (Join-Path $PSScriptRoot 'Report22.ps1')
 function N([double]$x, [string]$f = '0.##') { if ([double]::IsNaN($x) -or [double]::IsInfinity($x)) { '' } else { $x.ToString($f, $script:ci) } }
 function Esc([object]$s) { [System.Net.WebUtility]::HtmlEncode([string]$s) }
 function D([object]$x, [string]$f = 'N0') { if ($x -eq $null -or $x -eq '') { '—' } else { ([double]$x).ToString($f) } }
@@ -368,7 +369,7 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
       if ($lpF.Count) {
         $fmax = MaxOf ($lpF | ForEach-Object { $_[1] }); $slowLp = @($lpF | Where-Object { $_[1] -lt 0.8 * $fmax })
         if ($slowLp.Count) {
-          Add-F 'warn' 'ARK: часть ядер работает на пониженной частоте' ("{0} из {1} логических процессоров с загрузкой ≥5% работали в среднем на {2:N0}–{3:N0} МГц при максимуме {4:N0} (LP {5}). Это частично загруженные ядра: схема питания повышает частоту только выше порога загрузки, а потоки игры, попавшие на такие ядра, выполняются медленнее. Проверка — эксперимент H (схема «Высокая производительность» / минимальное состояние процессора 100%)." -f $slowLp.Count, $lpF.Count, (MinOf ($slowLp | ForEach-Object { $_[1] })), (MaxOf ($slowLp | ForEach-Object { $_[1] })), $fmax, (($slowLp | ForEach-Object { $_[0] }) -join ','))
+          Add-F 'warn' 'ARK: часть ядер работает на пониженной частоте' ("{0} из {1} логических процессоров с загрузкой ≥5% работали в среднем на {2:N0}–{3:N0} МГц при максимуме {4:N0} (LP {5}). Это частично загруженные ядра: схема питания повышает частоту только выше порога загрузки, а потоки игры, попавшие на такие ядра, выполняются медленнее. Проверка — профили B (High Performance) и E (Adaptive) против A (Balanced)." -f $slowLp.Count, $lpF.Count, (MinOf ($slowLp | ForEach-Object { $_[1] })), (MaxOf ($slowLp | ForEach-Object { $_[1] })), $fmax, (($slowLp | ForEach-Object { $_[0] }) -join ','))
         }
         $arkHtml += "<h3>Частота логических процессоров во время игры (по счётчику Windows, усреднено по времени работы)</h3>" + (Svg-Bars @($lpF | ForEach-Object { "$($_[0])" }) @($lpF | ForEach-Object { [double]$_[1] }) 'МГц' @() 760 220 'логический процессор' @($lpF | ForEach-Object { "LP $($_[0]): $(D $_[1]) МГц при загрузке $(D $_[2] 'N1')%" }))
       }
@@ -422,6 +423,10 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
     Add-F $(if ($mx -gt 1) { 'warn' } else { 'ok' }) 'Накладные расходы инструмента во время игры' ("До {0}% всего процессора (сборщик + PresentMon + nvidia-smi + PowerShell){1}." -f $mx, $(if ($mx -gt 1) { ' — выше порога 1%' } else { ' — в пределах порога 1%' }))
   }
 
+  # ================= Разделы 2.2 (NUMA, частоты, рывки, потоки, Ollama, проверка телеметрии)
+  $r22 = ''
+  try { $r22 = Build-Sections22 $R $Raw } catch { $r22 = "<p class='note'>Ошибка формирования разделов 2.2: $(Esc $_.Exception.Message) (строка $($_.InvocationInfo.ScriptLineNumber))</p>" }
+
   # ================= Сборка HTML
   $icon = @{ ok = '✔'; info = 'ℹ'; warn = '⚠'; bad = '✖' }
   $word = @{ ok = 'норма'; info = 'сведения'; warn = 'внимание'; bad = 'проблема' }
@@ -456,13 +461,14 @@ svg.chart{width:100%;max-width:820px;height:auto;display:block;margin:6px 0}.gri
 <!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CPU Optimization Lab — отчёт</title><style>$css</style></head>
 <body><div class="viz-root">
 <h1>CPU Optimization Lab — диагностический отчёт</h1>
-<div class="sub">$(if ($R.params.label) { 'Режим: <b>' + (Esc $R.params.label) + '</b>. ' })$(Esc $R.started) — $(Esc $R.finished). Версия $(Esc $R.version). Только чтение: BIOS, реестр, напряжения, службы и безопасность не изменялись.</div>
+<div class="sub">$(if ($R.params.label) { 'Режим: <b>' + (Esc $R.params.label) + '</b>. ' })$(Esc $R.started) — $(Esc $R.finished). Версия $(Esc $R.version). BIOS, реестр, напряжения, лимиты мощности, службы и безопасность не изменялись$(if ($R.profile) { '; схема питания профиля включалась временно и восстановлена' } else { '' }).</div>
 <h2>Ключевые выводы</h2>
 $fHtml
 <h2>Частоты ядер и Turbo Boost</h2>$turboHtml
 <h2>HWiNFO по этапам (частоты, Ring/LLC, мощность, температуры, ограничения)</h2>$hwHtml
 <h2>Кеш и память</h2>$latHtml $memHtml
 <h2>ARK: Survival Ascended</h2>$(if ($arkHtml) { $arkHtml } else { "<p class='note'>Нет данных.</p>" })
+$r22
 <h2>Система</h2>$(Table @('Параметр', 'Значение') $sysRows)
 <h3>Схема питания: параметры процессора</h3>$($script:powerHtml)
 <h2>Инструменты</h2>$(Table @('Проверка', 'Результат') $toolsRows)
