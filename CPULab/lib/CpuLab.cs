@@ -289,8 +289,9 @@ namespace CpuLab {
       if (!Pin || lp < 0) return;
       Thread.BeginThreadAffinity();
       SetThreadAffinityMask(GetCurrentThread(), new UIntPtr(1UL << lp));
-      SetThreadPriority(GetCurrentThread(), 2);
+      SetThreadPriority(GetCurrentThread(), Priority);
     }
+    public static int Priority = 2; // THREAD_PRIORITY_HIGHEST; 0 — обычный (для длительной нагрузки, чтобы не вытеснять HWiNFO)
 
     // 16 зависимых IMUL r64 за итерацию; задержка IMUL на Haswell — 3 такта.
     static long ImulChain(long iters, long m, long x) {
@@ -418,18 +419,76 @@ namespace CpuLab {
     }
   }
 
+  // ------------------------------------------------------------------ Быстрая агрегация CSV по этапам (для отчёта)
+  public class StageCsv {
+    public string[] Cols = new string[0];
+    readonly Dictionary<string, double[]> sum = new Dictionary<string, double[]>(), max = new Dictionary<string, double[]>();
+    readonly Dictionary<string, int[]> cnt = new Dictionary<string, int[]>();
+    readonly Dictionary<string, int> colIx = new Dictionary<string, int>();
+    readonly Dictionary<string, int> rows = new Dictionary<string, int>();
+    public int Rows(string stage) { int n; return rows.TryGetValue(stage, out n) ? n : 0; }
+
+    public static string Group(string s) {
+      if (s.StartsWith("single-core")) return "single";
+      if (s.StartsWith("memory")) return "memory";
+      if (s.StartsWith("ark-") && s.Length > 4 && char.IsDigit(s[4])) return "ark";
+      return s;
+    }
+    static List<string> Split(string line) {
+      var res = new List<string>(); var sb = new StringBuilder(); bool q = false;
+      for (int i = 0; i < line.Length; i++) {
+        char ch = line[i];
+        if (q) { if (ch == '"') { if (i + 1 < line.Length && line[i + 1] == '"') { sb.Append('"'); i++; } else q = false; } else sb.Append(ch); }
+        else if (ch == '"') q = true; else if (ch == ',') { res.Add(sb.ToString()); sb.Length = 0; } else sb.Append(ch);
+      }
+      res.Add(sb.ToString()); return res;
+    }
+    public static StageCsv Load(string path) {
+      if (!System.IO.File.Exists(path)) return null;
+      var r = new StageCsv(); var ci = CultureInfo.InvariantCulture;
+      using (var rd = new StreamReader(path, Encoding.UTF8, true)) {
+        string hl = rd.ReadLine(); if (hl == null) return null;
+        var h = Split(hl); int n = h.Count - 2; if (n <= 0) return null;
+        r.Cols = h.GetRange(2, n).ToArray();
+        for (int i = 0; i < n; i++) if (!r.colIx.ContainsKey(r.Cols[i])) r.colIx[r.Cols[i]] = i;
+        string line;
+        while ((line = rd.ReadLine()) != null) {
+          var f = Split(line); if (f.Count < 2) continue;
+          string st = f[1], gr = Group(st);
+          foreach (var key in gr == st ? new[] { st } : new[] { st, gr }) {
+            int rc; r.rows.TryGetValue(key, out rc); r.rows[key] = rc + 1;
+            double[] su, mx; int[] cn;
+            if (!r.sum.TryGetValue(key, out su)) { su = new double[n]; mx = new double[n]; cn = new int[n]; for (int i = 0; i < n; i++) mx[i] = double.NegativeInfinity; r.sum[key] = su; r.max[key] = mx; r.cnt[key] = cn; }
+            mx = r.max[key]; cn = r.cnt[key];
+            for (int i = 0; i < n && i + 2 < f.Count; i++) {
+              double v; if (f[i + 2].Length == 0 || !double.TryParse(f[i + 2], NumberStyles.Float, ci, out v)) continue;
+              su[i] += v; cn[i]++; if (v > mx[i]) mx[i] = v;
+            }
+          }
+        }
+      }
+      return r;
+    }
+    public bool Has(string stage) { return sum.ContainsKey(stage); }
+    public double Avg(string stage, string col) { int i; double[] su; if (!colIx.TryGetValue(col, out i) || !sum.TryGetValue(stage, out su) || cnt[stage][i] == 0) return double.NaN; return su[i] / cnt[stage][i]; }
+    public double Max(string stage, string col) { int i; double[] mx; if (!colIx.TryGetValue(col, out i) || !max.TryGetValue(stage, out mx) || cnt[stage][i] == 0) return double.NaN; return mx[i]; }
+  }
+
   // ------------------------------------------------------------------ Анализ кадров PresentMon
   public class FrameStats {
     public string File; public int Frames; public double DurationS, AvgFps, Low1Fps, Low01Fps, P50Ms, P99Ms, P999Ms, StutterPct;
     public double GpuBusyRatio = -1, CpuBusyRatio = -1; public string Bound = "", App = "", Error = "";
+    public double SlowGpuBusyRatio = -1;   // медиана GPUBusy/время кадра среди 1% самых долгих кадров
+    public int Hitches50; public double FirstHitchS = -1, LastHitchS = -1; // кадры > 50 мс и их время от начала
+    public string PresentModes = "";
     public static readonly double[] Quantiles = { 50, 75, 90, 95, 97, 98, 99, 99.5, 99.8, 99.9, 100 };
     public double[] PercentileMs; // значения для Quantiles (для графика)
   }
 
   public static class Frames {
     static readonly string[] FT = { "FrameTime", "MsBetweenPresents", "msBetweenPresents" };
-    static readonly string[] GPU = { "GPUBusy", "MsGPUActive", "msGPUActive" };
-    static readonly string[] CPU = { "CPUBusy" };
+    static readonly string[] GPU = { "GPUBusy", "MsGPUBusy", "MsGPUActive", "msGPUActive" };
+    static readonly string[] CPU = { "CPUBusy", "MsCPUBusy" };
     static int Find(string[] hdr, string[] names) {
       foreach (var n in names) for (int i = 0; i < hdr.Length; i++) if (hdr[i].Trim() == n) return i;
       return -1;
@@ -453,7 +512,8 @@ namespace CpuLab {
         int h = -1; string[] hdr = null;
         for (int i = 0; i < lines.Length && i < 50; i++) { var c = lines[i].Split(','); if (Find(c, FT) >= 0) { h = i; hdr = c; break; } }
         if (h < 0) { r.Error = "нет колонки времени кадра"; return r; }
-        int cFt = Find(hdr, FT), cG = Find(hdr, GPU), cC = Find(hdr, CPU), cA = Find(hdr, new[] { "Application", "ProcessName" });
+        int cFt = Find(hdr, FT), cG = Find(hdr, GPU), cC = Find(hdr, CPU), cA = Find(hdr, new[] { "Application", "ProcessName" }), cM = Find(hdr, new[] { "PresentMode" });
+        var modes = new Dictionary<string, int>();
         var ft = new List<double>(); var g = new List<double>(); var cp = new List<double>();
         var ci = CultureInfo.InvariantCulture;
         for (int i = h + 1; i < lines.Length; i++) {
@@ -463,6 +523,7 @@ namespace CpuLab {
           double v;
           if (!double.TryParse(c[cFt], NumberStyles.Float, ci, out v) || v <= 0 || double.IsNaN(v)) continue;
           ft.Add(v);
+          if (cM >= 0 && c.Length > cM) { int mc; modes.TryGetValue(c[cM], out mc); modes[c[cM]] = mc + 1; }
           double gv; g.Add(cG >= 0 && c.Length > cG && double.TryParse(c[cG], NumberStyles.Float, ci, out gv) ? gv : double.NaN);
           double cv; cp.Add(cC >= 0 && c.Length > cC && double.TryParse(c[cC], NumberStyles.Float, ci, out cv) ? cv : double.NaN);
         }
@@ -484,6 +545,15 @@ namespace CpuLab {
         r.PercentileMs = new double[FrameStats.Quantiles.Length]; for (int q = 0; q < FrameStats.Quantiles.Length; q++) r.PercentileMs[q] = Pct(s, FrameStats.Quantiles[q]);
         if (g2.Count > f2.Count / 2) r.GpuBusyRatio = Median(g2) / med;
         if (c2.Count > f2.Count / 2) r.CpuBusyRatio = Median(c2) / med;
+        // 1% самых долгих кадров: кто их задерживает
+        var idx = new List<int>(keep); idx.Sort((a, b) => ft[b].CompareTo(ft[a]));
+        var slow = new List<double>();
+        for (int i = 0; i < Math.Max(1, idx.Count / 100); i++) if (!double.IsNaN(g[idx[i]])) slow.Add(g[idx[i]] / ft[idx[i]]);
+        if (slow.Count > 0) r.SlowGpuBusyRatio = Median(slow);
+        double tt = 0;
+        foreach (var i in keep) { tt += ft[i] / 1000.0; if (ft[i] > 50) { r.Hitches50++; if (r.FirstHitchS < 0) r.FirstHitchS = tt; r.LastHitchS = tt; } }
+        var ml = new List<string>(); foreach (var kv in modes) ml.Add(kv.Key + ": " + (100.0 * kv.Value / ft.Count).ToString("0.#", ci) + "%");
+        r.PresentModes = string.Join("; ", ml.ToArray());
         r.Bound = r.GpuBusyRatio < 0 ? "нет GPUBusy" : r.GpuBusyRatio >= 0.90 ? "GPU" : r.GpuBusyRatio <= 0.75 ? "CPU/не-GPU" : "смешанное";
       } catch (Exception ex) { r.Error = ex.Message; }
       return r;

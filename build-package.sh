@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 VER=$(grep -m1 "^\$Version = " CPULab/Run-CPULab.ps1 | sed "s/.*'\(.*\)'.*/\1/")
 OUT=dist/CPULab
 rm -rf dist && mkdir -p "$OUT/lib" "$OUT/diag" "$OUT/tools" "$OUT/docs"
-cp CPULab/START.bat CPULab/Run-CPULab.ps1 CPULab/Rebuild-Report.ps1 CPULab/ПРОЧТИ.txt "$OUT/"
+cp CPULab/START.bat CPULab/Run-CPULab.ps1 CPULab/Rebuild-Report.ps1 CPULab/Compare-Results.ps1 CPULab/Experiment-H.ps1 CPULab/ПРОЧТИ.txt "$OUT/"
 cp CPULab/lib/CpuLab.cs CPULab/lib/Report.ps1 "$OUT/lib/"
 cp diag/Collect-Diagnostics.ps1 diag/Probe-CpuLab.ps1 "$OUT/diag/"
 cp docs/*.md "$OUT/docs/"

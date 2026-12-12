@@ -6,44 +6,17 @@ function N([double]$x, [string]$f = '0.##') { if ([double]::IsNaN($x) -or [doubl
 function Esc([object]$s) { [System.Net.WebUtility]::HtmlEncode([string]$s) }
 function D([object]$x, [string]$f = 'N0') { if ($x -eq $null -or $x -eq '') { '—' } else { ([double]$x).ToString($f) } }
 function Avg($xs) { $a = @($xs | Where-Object { $_ -ne $null -and -not [double]::IsNaN([double]$_) }); if ($a.Count) { ($a | Measure-Object -Average).Average } else { $null } }
+function MinOf($xs) { $a = @($xs | Where-Object { $_ -ne $null -and -not [double]::IsNaN([double]$_) }); if ($a.Count) { ($a | Measure-Object -Minimum).Minimum } else { $null } }
 function MaxOf($xs) { $a = @($xs | Where-Object { $_ -ne $null -and -not [double]::IsNaN([double]$_) }); if ($a.Count) { ($a | Measure-Object -Maximum).Maximum } else { $null } }
 function Median($xs) { $a = @($xs | Where-Object { $_ -ne $null } | Sort-Object); if (-not $a.Count) { return $null }; $m = [int][math]::Floor(($a.Count - 1) / 2); if ($a.Count % 2) { [double]$a[$m] } else { ([double]$a[$m] + [double]$a[$m + 1]) / 2 } }
 function ToD($s) { $d = 0.0; if ([double]::TryParse([string]$s, [Globalization.NumberStyles]::Float, $script:ci, [ref]$d)) { $d } else { $null } }
 
-# Групповое имя этапа для сводных таблиц
-function Stage-Group([string]$s) {
-  if ($s -like 'single-core*') { return 'single' }
-  if ($s -match '^multi-(\d+)$') { return ('multi-' + $Matches[1]) }
-  if ($s -like 'memory*') { return 'memory' }
-  if ($s -match '^ark-\d+$') { return 'ark' }
-  return $s
-}
-
-# ------------------------------------------------------------------ CSV по этапам
-function Load-StageCsv([string]$path) {
-  if (-not (Test-Path $path)) { return $null }
-  $rows = Import-Csv -Path $path -Encoding UTF8
-  if (-not $rows) { return $null }
-  $cols = @($rows[0].PSObject.Properties.Name | Where-Object { $_ -ne 'time' -and $_ -ne 'stage' })
-  $by = @{}
-  foreach ($r in $rows) {
-    $g = Stage-Group $r.stage
-    foreach ($k in @($r.stage, $g)) {
-      if (-not $by.ContainsKey($k)) { $by[$k] = @{ n = 0; sum = @{}; max = @{}; cnt = @{} } }
-      $b = $by[$k]; $b.n++
-      foreach ($c in $cols) {
-        $v = ToD $r.$c; if ($v -eq $null) { continue }
-        $b.sum[$c] += $v; $b.cnt[$c] += 1
-        if (-not $b.max.ContainsKey($c) -or $v -gt $b.max[$c]) { $b.max[$c] = $v }
-      }
-      if ($k -eq $g) { break }
-    }
-  }
-  @{ cols = $cols; by = $by }
-}
-function S-Avg($S, [string]$stage, [string]$col) { if (-not $S -or -not $S.by.ContainsKey($stage)) { return $null }; $b = $S.by[$stage]; if ($b.cnt[$col]) { $b.sum[$col] / $b.cnt[$col] } else { $null } }
-function S-Max($S, [string]$stage, [string]$col) { if (-not $S -or -not $S.by.ContainsKey($stage)) { return $null }; $S.by[$stage].max[$col] }
-function Cols($S, [string]$regex) { if (-not $S) { @() } else { @($S.cols | Where-Object { $_ -match $regex }) } }
+# ------------------------------------------------------------------ CSV по этапам (агрегация в C# — секунды вместо минут)
+function Load-StageCsv([string]$path) { [CpuLab.StageCsv]::Load($path) }
+function NaNull([double]$v) { if ([double]::IsNaN($v) -or [double]::IsInfinity($v)) { $null } else { $v } }
+function S-Avg($S, [string]$stage, [string]$col) { if (-not $S) { return $null }; NaNull $S.Avg($stage, $col) }
+function S-Max($S, [string]$stage, [string]$col) { if (-not $S) { return $null }; NaNull $S.Max($stage, $col) }
+function Cols($S, [string]$regex) { if (-not $S) { @() } else { @($S.Cols | Where-Object { $_ -match $regex }) } }
 
 # ------------------------------------------------------------------ SVG (одна серия = slot 1; до 3 серий — slots 1–3; подсказки через <title>)
 function Svg-Bars($labels, $values, [string]$unit, $refs = @(), [int]$W = 760, [int]$Hh = 260, [string]$xTitle = '', $tips = $null) {
@@ -145,10 +118,26 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
   function Add-F([string]$lvl, [string]$title, [string]$text) { [void]$findings.Add(@{ level = $lvl; title = $title; text = $text }) }
 
   # --- PDH: эффективная частота LP по этапу
-  $perfCol = { param($lp) "\Processor Information(*)\% Processor Performance|0,$lp" }
-  $busyCol = { param($lp) "\Processor Information(*)\% Processor Time|0,$lp" }
-  function Pdh-LpMHz([string]$stage, [int]$lp) { $v = S-Avg $P $stage (& $perfCol $lp); if ($v -ne $null) { $nom * $v / 100 } else { $null } }
-  function Pdh-LpBusy([string]$stage, [int]$lp) { S-Avg $P $stage (& $busyCol $lp) }
+  # Экземпляры «Processor Information»: «группа,номер» или (при нескольких NUMA-узлах, напр. Cluster-on-Die) «узел,номер в узле».
+  $instOf = @{}
+  $insts = @(Cols $P '% Processor Performance\|\d+,\d+$' | ForEach-Object { ($_ -split '\|')[-1] })
+  $byFirst = @{}; foreach ($i in $insts) { $a = [int]($i -split ',')[0]; $byFirst[$a] += 1 }
+  $numaList = @($R.topology.numa | Sort-Object { [int]$_.node })
+  $nodeNaming = ($byFirst.Count -gt 1 -and $byFirst.Count -eq $numaList.Count)
+  foreach ($i in $insts) {
+    $a = [int]($i -split ',')[0]; $b = [int]($i -split ',')[1]
+    $lp = if ($nodeNaming) { $nl = @(@($numaList[$a].lps) | Sort-Object { [int]$_ }); if ($b -lt $nl.Count) { [int]$nl[$b] } else { -1 } } else { $a * 64 + $b }
+    if ($lp -ge 0) { $instOf[$lp] = $i }
+  }
+  $hasTime = (Cols $P '% Processor Time\|').Count -gt 0
+  function Pdh-LpMHz([string]$stage, [int]$lp) { if (-not $instOf.ContainsKey($lp)) { return $null }; $v = S-Avg $P $stage ("\Processor Information(*)\% Processor Performance|" + $instOf[$lp]); if ($v -ne $null) { $nom * $v / 100 } else { $null } }
+  function Pdh-LpBusy([string]$stage, [int]$lp) {
+    if (-not $instOf.ContainsKey($lp)) { return $null }; $i = $instOf[$lp]
+    if ($hasTime) { return S-Avg $P $stage ("\Processor Information(*)\% Processor Time|" + $i) }
+    # % Processor Utility = занятость x (частота/номинал) => занятость = Utility / Performance
+    $u = S-Avg $P $stage ("\Processor Information(*)\% Processor Utility|" + $i); $pf = S-Avg $P $stage ("\Processor Information(*)\% Processor Performance|" + $i)
+    if ($u -ne $null -and $pf) { [math]::Min(100, 100 * $u / $pf) } else { $null }
+  }
 
   # --- HWiNFO: нужные столбцы
   $hwCoreClk = Cols $HW '\| Core \d+ Clock.*\[MHz\]$'
@@ -160,11 +149,14 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
   $hwPL = Cols $HW '\| .*(PL1|PL2|Power Limit (1|2)|Long Duration|Short Duration).*\[W\]$'
   $hwVrm = Cols $HW '(VRM|MOS|VR [A-Z]|VR_)'
   function HwStage([string]$stage) {
-    if (-not $HW -or -not $HW.by.ContainsKey($stage)) { return $null }
+    if (-not $HW -or -not $HW.Has($stage)) { return $null }
     $ring = $null; $ringRaw = ''
     foreach ($c in $hwRing) { $v = S-Avg $HW $stage $c; if ($v -ne $null) { $ringRaw = $c; $ring = if ($c -match '\[x\]$' -or $c -match 'Ratio') { $v * 100 } else { $v }; break } }
+    $cc = if ($stage -eq 'single') {
+      Avg (@($R.topology.cores) | ForEach-Object { $k = $_.core; $col = $hwCoreClk | Where-Object { $_ -match ("\| Core " + $k + " Clock") } | Select-Object -First 1; if ($col) { S-Avg $HW ("single-core" + $k) $col } })
+    } else { Avg ($hwCoreClk | ForEach-Object { S-Avg $HW $stage $_ }) }
     [ordered]@{
-      core_clock = Avg ($hwCoreClk | ForEach-Object { S-Avg $HW $stage $_ })
+      core_clock = $cc
       core_clock_max = MaxOf ($hwCoreClk | ForEach-Object { S-Max $HW $stage $_ })
       eff_clock = Avg ($hwEffClk | ForEach-Object { S-Avg $HW $stage $_ })
       ring_mhz = $ring; ring_col = $ringRaw
@@ -172,6 +164,8 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
       temp_max = MaxOf ($hwTemp | ForEach-Object { S-Max $HW $stage $_ })
       throttle = @($hwThr | Where-Object { (S-Max $HW $stage $_) -gt 0 } | ForEach-Object { ($_ -split '\| ')[-1] })
       vrm_max = MaxOf ($hwVrm | ForEach-Object { S-Max $HW $stage $_ })
+      # Показания не менялись весь этап (HWiNFO не успевал опрашивать датчики) — значения недостоверны
+      stale = ($HW.Rows($stage) -ge 5 -and $hwPkgPw.Count -and (S-Max $HW $stage $hwPkgPw[0]) -eq (S-Avg $HW $stage $hwPkgPw[0]))
     }
   }
 
@@ -217,13 +211,14 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
   # ================= Длительная нагрузка / лимиты / Ring
   $hwSus = HwStage 'multi-sustained'; $hwIdle = HwStage 'idle'; $hwSingle = HwStage 'single'; $hwArk = HwStage 'ark'
   $susMHz = $null
-  if ($P -and $P.by.ContainsKey('multi-sustained')) { $susMHz = Avg (@($R.topology.cores | ForEach-Object { $_.lps[0] }) | ForEach-Object { Pdh-LpMHz 'multi-sustained' $_ }) }
+  if ($P -and $P.Has('multi-sustained')) { $susMHz = Avg (@($R.topology.cores | ForEach-Object { $_.lps[0] }) | ForEach-Object { Pdh-LpMHz 'multi-sustained' $_ }) }
   if ($pr -and $pr.sustained) {
     $txt = "Все логические процессоры {0} с: частота ядер по Windows ≈ {1} МГц" -f $pr.sustained.seconds, (D $susMHz)
-    if ($hwSus) { $txt += "; HWiNFO: Core Clock {0} МГц, пакет {1} Вт (макс. {2}), макс. температура {3} °C" -f (D $hwSus.core_clock), (D $hwSus.pkg_w 'N1'), (D $hwSus.pkg_w_max 'N1'), (D $hwSus.temp_max) }
+    if ($hwSus -and $hwSus.stale) { $txt += '; показания HWiNFO за этап «замёрзли» (опрос датчиков вытеснялся нагрузкой) — мощность и температура недостоверны, повторите прогон версией 2.1+' }
+    elseif ($hwSus) { $txt += "; HWiNFO: Core Clock {0} МГц, пакет {1} Вт (макс. {2}), макс. температура {3} °C" -f (D $hwSus.core_clock), (D $hwSus.pkg_w 'N1'), (D $hwSus.pkg_w_max 'N1'), (D $hwSus.temp_max) }
     $lvl = 'info'
     if ($hwSus -and $hwSus.throttle.Count) { $lvl = 'warn'; $txt += ". Сработали ограничения: " + ($hwSus.throttle -join ', ') }
-    elseif ($hwSus) { $txt += '. Флагов троттлинга нет.' }
+    elseif ($hwSus -and -not $hwSus.stale) { $txt += '. Флагов троттлинга нет.' }
     Add-F $lvl 'Длительная многопоточная нагрузка' $txt
   }
   # Ring/LLC
@@ -240,6 +235,21 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
       $(if ($hwSus -and $hwSus.pkg_w_max) { "Косвенно: под полной нагрузкой пакет потреблял до {0} Вт; флаги ограничения мощности: {1}." -f (D $hwSus.pkg_w_max 'N1'), $(if ($hwSus.throttle.Count) { $hwSus.throttle -join ', ' } else { 'не срабатывали' }) } else { '' }))
   }
 
+  # ================= Схема питания (ключевые параметры процессора, питание от сети)
+  if ($Diag -and $Diag.power -and $Diag.power.processor_settings) {
+    $pv = @{}; $alias = $null
+    foreach ($ln in ($Diag.power.processor_settings -split "`n")) {
+      $t = $ln.Trim()
+      if ($t -match '^(GUID|Power Setting GUID|GUID настройки)') { $alias = $null }
+      if ($t -match '^(Псевдоним GUID|GUID Alias):\s*(\S+)') { $alias = $Matches[2] }
+      elseif ($alias -and $t -match '(от сети|AC Power Setting Index):\s*0x([0-9a-fA-F]+)') { $pv[$alias] = [Convert]::ToInt32($Matches[2], 16); $alias = $null }
+    }
+    $want = [ordered]@{ PROCTHROTTLEMIN = 'Минимальное состояние процессора, %'; PROCTHROTTLEMAX = 'Максимальное состояние, %'; PERFINCTHRESHOLD = 'Порог повышения частоты (загрузка), %'; PERFDECTHRESHOLD = 'Порог понижения частоты, %'; PERFCHECK = 'Интервал проверки, мс'; PERFBOOSTMODE = 'Режим усиления (2 = агрессивный)'; CPMINCORES = 'Минимум незапаркованных ядер, %'; IDLEDISABLE = 'Отключение простоя (1 = отключён)' }
+    $prow = @(); foreach ($k in $want.Keys) { if ($pv.ContainsKey($k)) { $prow += , @($k, $want[$k], $pv[$k]) } }
+    $script:powerHtml = if ($prow.Count) { Table @('Параметр', 'Смысл', 'Значение') $prow } else { '' }
+    if ($pv.ContainsKey('PROCTHROTTLEMIN')) { Add-F 'info' 'Схема питания' ("{0}; минимальное состояние процессора {1}%, порог повышения частоты {2}%. При минимуме ниже 100% Windows снижает частоту частично загруженных ядер (у Haswell нет аппаратного управления частотой HWP)." -f (($Diag.power.active_scheme -replace '^.*\(', '(') -replace '\s+', ' '), $pv['PROCTHROTTLEMIN'], $pv['PERFINCTHRESHOLD']) }
+  }
+
   # ================= Микрокод, память, NUMA, питание
   $mc = if ($Diag) { $Diag.microcode } else { $null }
   if ($mc) {
@@ -247,7 +257,11 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
     $t = "BIOS передал: {0}; работает сейчас: {1}; Windows-загрузчик микрокода (mcupdate_GenuineIntel.dll): {2}." -f $(if ($biosRev) { $biosRev } else { 'нет данных' }), $(if ($runRev) { $runRev } else { 'нет данных' }), $(if ($mc.windows_mcupdate_dll_present) { 'есть' } else { 'нет' })
     $lvl = 'info'
     if ($runRev -eq '0x0' -or (-not $runRev)) { $lvl = 'warn'; $t += ' Процессор работает без обновлений микрокода: нет аппаратных исправлений уязвимостей (Spectre/MDS и др.).' }
-    elseif ($biosRev -eq '0x0' -or -not $biosRev) { $t += ' BIOS микрокод не загружает (как в «unlock»-прошивках), его загружает Windows — это обычно отменяет Turbo Unlock.' }
+    elseif ($biosRev -eq '0x0' -or -not $biosRev) {
+      $unlocked = ($fAll -ne $null -and $fAll -ge $maxT * 0.97)
+      if ($unlocked) { $t += ' BIOS микрокод не загружает (unlock-прошивка); Windows загружает свой, но Turbo Unlock при этом работает (подтверждено пробой) — исправления уязвимостей из микрокода Windows активны.' }
+      else { $t += ' BIOS микрокод не загружает (как в unlock-прошивках), его загружает Windows — по отчётам сообщества это может отменять Turbo Unlock.' }
+    }
     Add-F $lvl 'Микрокод' $t
   }
   $memHtml = ''
@@ -311,6 +325,13 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
       $bound = if ($gb -eq $null) { 'не определено (нет GPUBusy)' } elseif ($gb -ge 0.9) { 'видеокарта (GPU)' } elseif ($gb -le 0.75) { 'НЕ видеокарта: процессорный поток / синхронизация / ограничитель' } else { 'смешанное' }
       $lvl = if ($gb -ne $null -and $gb -le 0.75) { 'warn' } else { 'info' }
       Add-F $lvl 'ARK: что ограничивает FPS' ("Средний FPS {0:N1} (σ {1}), 1% Low {2:N1}, 0,1% Low {3:N1}, P99 {4:N1} мс. GPUBusy/кадр = {5} → ограничение: {6}." -f $avgFps, (D (& $sd { $_.AvgFps }) 'N1'), $low1, $low01, $p99, (N $gb '0.00'), $bound)
+      $slow = Avg ($okF | Where-Object { $_.SlowGpuBusyRatio -ge 0 } | ForEach-Object { $_.SlowGpuBusyRatio })
+      $cpuB = Avg ($okF | Where-Object { $_.CpuBusyRatio -ge 0 } | ForEach-Object { $_.CpuBusyRatio })
+      if ($slow -ne $null) {
+        Add-F $(if ($slow -lt 0.8) { 'warn' } else { 'info' }) 'ARK: рывки (1% самых долгих кадров)' ("В самых долгих кадрах GPU занят лишь {0:P0} времени кадра{1}. Кадров длиннее 50 мс: {2}." -f $slow, $(if ($slow -lt 0.8) { ' — их задерживает не видеокарта, а процессорная сторона (игровой поток, подгрузка ресурсов, компиляция шейдеров, синхронизация)' } else { '' }), (($okF | ForEach-Object { "{0}: {1}{2}" -f $_.File, $_.Hitches50, $(if ($_.Hitches50) { " (с {0:N0} по {1:N0} с)" -f $_.FirstHitchS, $_.LastHitchS } else { '' }) }) -join '; '))
+      }
+      $pmodes = @($okF | ForEach-Object { $_.PresentModes } | Select-Object -Unique)
+      if ($pmodes -match 'Composed') { Add-F 'warn' 'ARK: режим вывода кадров' ("PresentMon: " + ($pmodes -join ' | ') + ". «Composed: Flip» — кадры проходят через композицию рабочего стола (DWM): добавляет задержку, VSync-подобную синхронизацию и может снижать плавность. Обычно причина — оконный режим, оверлей поверх игры (Steam/NVIDIA/Xbox Game Bar/HWiNFO OSD) или «Отключить оптимизацию во весь экран». Цель — «Hardware: Independent Flip».") }
       $arkHtml += "<h3>Замеры кадров</h3>" + (Table @('Файл', 'Кадров', 'с', 'Средний FPS', '1% Low', '0,1% Low', 'P50, мс', 'P99, мс', 'P99.9, мс', 'Рывки >2×медианы, %', 'GPUBusy/кадр', 'CPUBusy/кадр', 'Ограничение') ($okF | ForEach-Object { , @($_.File, $_.Frames, (N $_.DurationS '0'), (N $_.AvgFps '0.0'), (N $_.Low1Fps '0.0'), (N $_.Low01Fps '0.0'), (N $_.P50Ms '0.00'), (N $_.P99Ms '0.00'), (N $_.P999Ms '0.00'), (N $_.StutterPct '0.00'), $(if ($_.GpuBusyRatio -ge 0) { N $_.GpuBusyRatio '0.00' } else { '—' }), $(if ($_.CpuBusyRatio -ge 0) { N $_.CpuBusyRatio '0.00' } else { '—' }), $_.Bound) }))
       $qs = [CpuLab.FrameStats]::Quantiles
       $series = @(); $k = 0
@@ -325,37 +346,59 @@ function Build-Report($R, [string]$Raw, [string]$HtmlPath) {
     $top = @($runs[0].top_threads)
     if ($top.Count) {
       $t1 = [double]$top[0].core_pct
-      $lvl = if ($t1 -ge 85) { 'warn' } else { 'info' }
-      Add-F $lvl 'ARK: самый нагруженный поток' ("Поток {0} занимает {1}% одного логического процессора{2}. Игра в целом — {3}% всего процессора." -f $top[0].tid, $t1, $(if ($t1 -ge 85) { ' — вероятно, Game/Render Thread упирается в производительность одного ядра' } else { '' }), $runs[0].game_cpu_pct_of_system)
+      $tAll = Avg ($runs | ForEach-Object { if ($_.top_threads) { [double]@($_.top_threads)[0].core_pct } })
+      $lvl = if ($tAll -ge 92) { 'warn' } else { 'info' }
+      $ceil = if ($avgFps -and $tAll -gt 0) { $avgFps * 100 / $tAll } else { $null }
+      Add-F $lvl 'ARK: самый нагруженный поток' ("Поток {0} занимает в среднем {1:N1}% одного логического процессора{2}. Игра в целом — {3}% всего процессора.{4}" -f $top[0].tid, $tAll, $(if ($tAll -ge 92) { ' — поток почти насыщен: вероятен упор в производительность одного ядра' } else { ' — у потока есть запас' }), $runs[0].game_cpu_pct_of_system, $(if ($ceil -and $gb -ge 0.9) { " Грубая оценка потолка процессора в этой сцене: ~{0:N0} FPS (если бы видеокарта не ограничивала и поток загрузился до 100%)." -f $ceil } else { '' }))
       $arkHtml += "<h3>Потоки игры (замер 1)</h3>" + (Table @('ID потока', '% одного LP') ($top | ForEach-Object { , @($_.tid, $_.core_pct) }))
     }
     # Загрузка и частота LP во время игры
-    if ($P -and $P.by.ContainsKey('ark')) {
+    if ($P -and $P.Has('ark')) {
       $lpLab = @(); $lpBusy = @(); $tips = @()
       foreach ($c in $R.topology.cores) { foreach ($lp in $c.lps) { $b = Pdh-LpBusy 'ark' $lp; $m = Pdh-LpMHz 'ark' $lp; $lpLab += "$lp"; $lpBusy += [double]$(if ($b -ne $null) { $b } else { 0 }); $tips += "LP $lp (ядро $($c.core)): загрузка $(D $b 'N1')%, эфф. частота $(D $m) МГц" } }
       $arkHtml += "<h3>Загрузка логических процессоров во время игры (по ядрам: соседние столбцы — SMT-пары)</h3>" + (Svg-Bars $lpLab $lpBusy '% загрузки' @() 760 220 'логический процессор' $tips)
-      $busyFreq = @(); foreach ($lp in $lpLab) { $b = Pdh-LpBusy 'ark' ([int]$lp); if ($b -gt 50) { $busyFreq += Pdh-LpMHz 'ark' ([int]$lp) } }
+      # частота, взвешенная по занятости (счётчик Performance усредняется по времени активности LP)
+      $wSum = 0.0; $wf = 0.0; foreach ($lp in $lpLab) { $b = Pdh-LpBusy 'ark' ([int]$lp); $m = Pdh-LpMHz 'ark' ([int]$lp); if ($b -gt 0 -and $m) { $wSum += $b; $wf += $b * $m } }
+      $busyFreq = if ($wSum -gt 0) { @($wf / $wSum) } else { @() }
       $dpc = S-Avg $P 'ark' '\Processor(_Total)\% DPC Time|_Total'; $isr = S-Avg $P 'ark' '\Processor(_Total)\% Interrupt Time|_Total'
       $cs = S-Avg $P 'ark' '\System\Context Switches/sec|'
       $shared = MaxOf (Cols $P 'GPU Adapter Memory.*Shared Usage' | ForEach-Object { S-Max $P 'ark' $_ })
       $ded = MaxOf (Cols $P 'GPU Adapter Memory.*Dedicated Usage' | ForEach-Object { S-Max $P 'ark' $_ })
-      Add-F 'info' 'ARK: процессор во время игры' ("Эффективная частота загруженных (>50%) LP: {0} МГц; DPC {1}%, прерывания {2}%, переключений контекста {3}/с." -f (D (Avg $busyFreq)), (D $dpc 'N2'), (D $isr 'N2'), (D $cs))
+      $lpF = @(); foreach ($lp in $lpLab) { $b = Pdh-LpBusy 'ark' ([int]$lp); $m = Pdh-LpMHz 'ark' ([int]$lp); if ($b -ge 5 -and $m) { $lpF += , @([int]$lp, $m, $b) } }
+      if ($lpF.Count) {
+        $fmax = MaxOf ($lpF | ForEach-Object { $_[1] }); $slowLp = @($lpF | Where-Object { $_[1] -lt 0.8 * $fmax })
+        if ($slowLp.Count) {
+          Add-F 'warn' 'ARK: часть ядер работает на пониженной частоте' ("{0} из {1} логических процессоров с загрузкой ≥5% работали в среднем на {2:N0}–{3:N0} МГц при максимуме {4:N0} (LP {5}). Это частично загруженные ядра: схема питания повышает частоту только выше порога загрузки, а потоки игры, попавшие на такие ядра, выполняются медленнее. Проверка — эксперимент H (схема «Высокая производительность» / минимальное состояние процессора 100%)." -f $slowLp.Count, $lpF.Count, (MinOf ($slowLp | ForEach-Object { $_[1] })), (MaxOf ($slowLp | ForEach-Object { $_[1] })), $fmax, (($slowLp | ForEach-Object { $_[0] }) -join ','))
+        }
+        $arkHtml += "<h3>Частота логических процессоров во время игры (по счётчику Windows, усреднено по времени работы)</h3>" + (Svg-Bars @($lpF | ForEach-Object { "$($_[0])" }) @($lpF | ForEach-Object { [double]$_[1] }) 'МГц' @() 760 220 'логический процессор' @($lpF | ForEach-Object { "LP $($_[0]): $(D $_[1]) МГц при загрузке $(D $_[2] 'N1')%" }))
+      }
+      Add-F 'info' 'ARK: процессор во время игры' ("Частота ядер во время работы (взвешенно по загрузке): {0} МГц; DPC {1}%, прерывания {2}%, переключений контекста {3}/с." -f (D (Avg $busyFreq)), (D $dpc 'N2'), (D $isr 'N2'), (D $cs))
       if ($ded) {
         $lvl = if ($shared -gt 512MB) { 'warn' } else { 'info' }
         Add-F $lvl 'ARK: видеопамять' ("Выделенная VRAM до {0:N0} МБ; общая (системная) память GPU до {1:N0} МБ.{2}" -f ($ded / 1MB), ($shared / 1MB), $(if ($lvl -eq 'warn') { ' Видеопамяти не хватает — данные идут по PCIe (у 4060 Ti x8, на X99 — PCIe 3.0). Проверьте модели Ollama в VRAM и качество текстур.' } else { '' }))
       }
     }
     # nvidia-smi
-    $gpuRows = @()
+    $gpuRows = @(); $script:gpuPcap = 0; $script:gpuN = 0; $script:gpuUtil = @()
     foreach ($run in $runs) {
       if (-not $run.gpu_csv) { continue }
       $gpuPath = Join-Path $Raw $run.gpu_csv; if (-not (Test-Path $gpuPath)) { continue }
       $lines = @(Get-Content $gpuPath | Select-Object -Skip 1 | Where-Object { $_ -match ',' })
-      $u = @(); $mem = @(); $clk = @(); $pw = @(); $gen = ''; $wid = ''
-      foreach ($l in $lines) { $c = $l -split ',\s*'; if ($c.Count -lt 11) { continue }; $u += ToD $c[1]; $mem += ToD $c[2]; $clk += ToD $c[4]; $pw += ToD $c[6]; $gen = $c[9]; $wid = $c[10] }
-      $gpuRows += , @("замер $($run.index)", (D (Avg $u) 'N0'), (D (MaxOf $mem) 'N0'), (D (Avg $clk) 'N0'), (D (Avg $pw) 'N0'), "Gen$gen x$wid")
+      $u = @(); $mem = @(); $clk = @(); $pw = @(); $gen = ''; $wid = ''; $pcap = 0; $nr = 0; $plim = ''
+      foreach ($l in $lines) {
+        $c = $l -split ',\s*'; if ($c.Count -lt 11) { continue }
+        $u += ToD $c[1]; $mem += ToD $c[2]; $clk += ToD $c[4]; $pw += ToD $c[6]; $gen = $c[9]; $wid = $c[10]; $nr++
+        if ($c.Count -ge 12) { try { $rv = [Convert]::ToInt64(($c[11].Trim() -replace '^0x', ''), 16); if ($rv -band 0x4) { $pcap++ } } catch {} }
+        if ($c.Count -ge 14) { $plim = "{0}/{1}" -f $c[12].Trim(), $c[13].Trim() }
+      }
+      $script:gpuPcap += $pcap; $script:gpuN += $nr; $script:gpuUtil += @($u)
+      $gpuRows += , @("замер $($run.index)", (D (Avg $u) 'N0'), (D (MaxOf $mem) 'N0'), (D (Avg $clk) 'N0'), (D (Avg $pw) 'N0'), $(if ($nr) { "{0:P0}" -f ($pcap / $nr) } else { '—' }), $plim, "Gen$gen x$wid")
     }
-    if ($gpuRows.Count) { $arkHtml += "<h3>Видеокарта (nvidia-smi)</h3>" + (Table @('Замер', 'Загрузка GPU, %', 'VRAM макс., МиБ', 'Частота, МГц', 'Мощность, Вт', 'PCIe') $gpuRows) }
+    if ($gpuRows.Count) { $arkHtml += "<h3>Видеокарта (nvidia-smi)</h3>" + (Table @('Замер', 'Загрузка GPU, %', 'VRAM макс., МиБ', 'Частота, МГц', 'Мощность, Вт', 'Время в лимите мощности', 'Лимит/применённый, Вт', 'PCIe') $gpuRows) }
+    if ($script:gpuN) {
+      $pc = $script:gpuPcap / $script:gpuN; $gu = Median $script:gpuUtil
+      Add-F $(if ($pc -gt 0.5) { 'warn' } else { 'info' }) 'ARK: видеокарта' ("Медианная загрузка GPU {0:N0}%; упирается в лимит мощности (причина SW Power Cap) {1:P0} времени.{2}" -f $gu, $pc, $(if ($pc -gt 0.5) { ' Видеокарта работает на пределе своего лимита мощности — это и есть потолок FPS в этой сцене.' } else { '' }))
+    }
     if ($R.ark.ollama_ps) { $arkHtml += "<p class='note'>ollama ps во время замеров:</p><pre>$(Esc $R.ark.ollama_ps)</pre>" }
   } elseif ($R.ark -and $R.ark.skipped) { Add-F 'info' 'ARK' 'Этап мониторинга игры пропущен.' }
 
@@ -413,7 +456,7 @@ svg.chart{width:100%;max-width:820px;height:auto;display:block;margin:6px 0}.gri
 <!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CPU Optimization Lab — отчёт</title><style>$css</style></head>
 <body><div class="viz-root">
 <h1>CPU Optimization Lab — диагностический отчёт</h1>
-<div class="sub">$(Esc $R.started) — $(Esc $R.finished). Версия $(Esc $R.version). Только чтение: BIOS, реестр, напряжения, службы и безопасность не изменялись.</div>
+<div class="sub">$(if ($R.params.label) { 'Режим: <b>' + (Esc $R.params.label) + '</b>. ' })$(Esc $R.started) — $(Esc $R.finished). Версия $(Esc $R.version). Только чтение: BIOS, реестр, напряжения, службы и безопасность не изменялись.</div>
 <h2>Ключевые выводы</h2>
 $fHtml
 <h2>Частоты ядер и Turbo Boost</h2>$turboHtml
@@ -421,6 +464,7 @@ $fHtml
 <h2>Кеш и память</h2>$latHtml $memHtml
 <h2>ARK: Survival Ascended</h2>$(if ($arkHtml) { $arkHtml } else { "<p class='note'>Нет данных.</p>" })
 <h2>Система</h2>$(Table @('Параметр', 'Значение') $sysRows)
+<h3>Схема питания: параметры процессора</h3>$($script:powerHtml)
 <h2>Инструменты</h2>$(Table @('Проверка', 'Результат') $toolsRows)
 <h2>Накладные расходы инструмента</h2><p class='note'>В синтетических этапах нагрузку создаёт сам инструмент, поэтому учитывается только сборщик показаний. В этапе ARK весь процесс инструмента и помощники считаются накладными.</p>
 $(Table @('Этап', 'с', '% одного LP', '% всего CPU', 'HWiNFO, % одного LP', 'Что учтено') $ovRows)

@@ -19,6 +19,7 @@
 
 .PARAMETER Stages     Этапы через запятую (по умолчанию все).
 .PARAMETER Quick      Сокращённые длительности (проверка работоспособности).
+.PARAMETER Label      Метка режима эксперимента (A — контроль, H — схема питания и т.д.) для Compare-Results.ps1.
 .PARAMETER ArkRuns    Число замеров ARK по ArkSeconds (по методике — 3 по 120 с + 10 с на обрезку краёв).
 #>
 [CmdletBinding()]
@@ -34,6 +35,7 @@ param(
   [int]$AllCoreTurboMHz = 3100,
   [switch]$NoDownload,
   [switch]$NoPrompt,
+  [string]$Label = '',
   [string]$OutRoot = ''
 )
 $ErrorActionPreference = 'Continue'
@@ -42,7 +44,7 @@ $Root = $PSScriptRoot
 $ci = [Globalization.CultureInfo]::InvariantCulture
 $Stages = @($Stages | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
 if ($Stages -notcontains 'preflight') { $Stages = @('preflight') + $Stages }  # проверка инструментов нужна всем этапам
-$Version = '2.0'
+$Version = '2.1'
 
 # ------------------------------------------------------------------ вывод
 function Say([string]$m, [string]$c = 'Gray') { Write-Host $m -ForegroundColor $c }
@@ -59,7 +61,7 @@ function Ask-YesNo([string]$q, [bool]$default = $true, [int]$timeoutS = 30) {
   while ($sw.Elapsed.TotalSeconds -lt $timeoutS) {
     if ([Console]::KeyAvailable) {
       $k = [Console]::ReadKey($true); Write-Host $k.KeyChar
-      if ('y', 'Y', 'д', 'Д' -contains [string]$k.KeyChar) { return $true }
+      if ('y', 'Y', 'д', 'Д', 'l', 'L' -contains [string]$k.KeyChar) { return $true }  # L — клавиша «Д» в английской раскладке
       if ('n', 'N', 'н', 'Н' -contains [string]$k.KeyChar) { return $false }
       if ($k.Key -eq 'Enter') { return $default }
     }
@@ -71,13 +73,14 @@ function Ask-YesNo([string]$q, [bool]$default = $true, [int]$timeoutS = 30) {
 # ------------------------------------------------------------------ папки
 $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
 if (-not $OutRoot) { $OutRoot = [Environment]::GetFolderPath('Desktop') }
-$Out = Join-Path $OutRoot ("CPULab-" + $ts)
+$safeLabel = ($Label -replace '[^\w\-]', '')
+$Out = Join-Path $OutRoot ("CPULab-" + $(if ($safeLabel) { $safeLabel + '-' } else { '' }) + $ts)
 $Raw = Join-Path $Out 'raw'
 New-Item -ItemType Directory -Force -Path $Raw | Out-Null
 try { Start-Transcript -Path (Join-Path $Raw 'console.log') -Force | Out-Null } catch {}
 $Warnings = New-Object System.Collections.ArrayList
 $R = [ordered]@{ schema = 'cpulab-run/2'; version = $Version; started = (Get-Date).ToString('o'); params = [ordered]@{
-    stages = $Stages; quick = [bool]$Quick; ark_seconds = $ArkSeconds; ark_runs = $ArkRuns; max_turbo_mhz = $MaxTurboMHz; all_core_turbo_mhz = $AllCoreTurboMHz } }
+    label = $safeLabel; stages = $Stages; quick = [bool]$Quick; ark_seconds = $ArkSeconds; ark_runs = $ArkRuns; max_turbo_mhz = $MaxTurboMHz; all_core_turbo_mhz = $AllCoreTurboMHz } }
 function Save-State { $R | ConvertTo-Json -Depth 10 | Out-File -Encoding utf8 (Join-Path $Raw 'results.json') }
 
 Say ("CPU Optimization Lab {0} — диагностика только чтением" -f $Version) 'White'
@@ -344,9 +347,14 @@ Run-Stage 'multi' {
   }
   $susMs = if ($Quick) { 10000 } else { 60000 }
   Set-Stage 'multi-sustained'
-  Say ("  Длительная нагрузка на все {0} логических процессоров, {1} с (мощность, температура, лимиты)..." -f $LpCount, ($susMs / 1000))
-  $f = [CpuLab.Probe]::Turbo($AllLp, $susMs)
-  $Probe.sustained = [ordered]@{ seconds = $susMs / 1000; lps = $LpCount; avg_mhz_equiv = [math]::Round(($f | Measure-Object -Average).Average); min_mhz_equiv = [math]::Round(($f | Measure-Object -Minimum).Minimum)
+  # Один LP (где работает сборщик) оставляем свободным и не поднимаем приоритет — иначе HWiNFO и сборщик
+  # вытесняются и показания «замерзают» (обнаружено на первом прогоне).
+  $susLps = @($AllLp | Where-Object { $_ -ne [CpuLab.Sampler]::PinLp })
+  Say ("  Длительная нагрузка на {0} из {1} логических процессоров, {2} с (мощность, температура, лимиты)..." -f $susLps.Count, $LpCount, ($susMs / 1000))
+  [CpuLab.Probe]::Priority = 0
+  $f = [CpuLab.Probe]::Turbo($susLps, $susMs)
+  [CpuLab.Probe]::Priority = 2
+  $Probe.sustained = [ordered]@{ seconds = $susMs / 1000; lps = $susLps.Count; avg_mhz_equiv = [math]::Round(($f | Measure-Object -Average).Average); min_mhz_equiv = [math]::Round(($f | Measure-Object -Minimum).Minimum)
     note = 'При включённом SMT на ядро приходится 2 потока, поэтому «экв. МГц» на поток ниже реальной частоты ядра; реальная частота — из счётчиков Windows/HWiNFO за этот этап.' }
   Set-Stage 'multi-cooldown'; Say '  Остывание 10 с...'; Start-Sleep -Seconds 10
   End-Overhead $o 0 $false
@@ -441,7 +449,7 @@ Run-Stage 'ark' {
     $smiProc = $null
     if ($Tools.nvidia_smi) {
       $smiCsv = Join-Path $Raw ("ark_{0}_gpu.csv" -f $i)
-      $q = 'timestamp,utilization.gpu,memory.used,memory.total,clocks.gr,clocks.mem,power.draw,temperature.gpu,pstate,pcie.link.gen.current,pcie.link.width.current,clocks_throttle_reasons.active'
+      $q = 'timestamp,utilization.gpu,memory.used,memory.total,clocks.gr,clocks.mem,power.draw,temperature.gpu,pstate,pcie.link.gen.current,pcie.link.width.current,clocks_throttle_reasons.active,power.limit,enforced.power.limit'
       $smiProc = Start-Process -FilePath $Tools.nvidia_smi -ArgumentList @("--query-gpu=$q", '--format=csv,nounits', '-l', '1', '-f', "`"$smiCsv`"") -WindowStyle Hidden -PassThru
     }
     $t0 = Snap-Threads $g.Id
@@ -495,7 +503,7 @@ try {
 Save-State
 
 try { Stop-Transcript | Out-Null } catch {}
-$zip = Join-Path $OutRoot ("CPULab-результаты-" + $ts + ".zip")
+$zip = Join-Path $OutRoot ("CPULab-результаты-" + $(if ($safeLabel) { $safeLabel + '-' } else { '' }) + $ts + ".zip")
 try { Compress-Archive -Path (Join-Path $Out '*') -DestinationPath $zip -Force; Ok ("архив: " + $zip) } catch { Warn ("архив не создан: " + $_.Exception.Message) }
 Say ''
 Say 'Готово. Пришлите ZIP-архив с Рабочего стола. Перед отправкой можно просмотреть: в нём нет паролей, есть имена процессов и модели оборудования.' 'White'

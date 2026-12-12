@@ -40,5 +40,15 @@ CPU Optimization Lab 2.0 — диагностика процессора (тол
   START.bat -Quick                       — быстрая проверка (~3 мин, 1 короткий замер ARK)
   START.bat -Stages idle,single,multi,memory — без ARK
   START.bat -Stages ark -ArkRuns 3       — только ARK
+  START.bat -Stages ark -Label A         — замер ARK с меткой режима (A — контроль)
+
+ЭКСПЕРИМЕНТЫ (сравнение режимов)
+  1. Чередуйте прогоны: -Label A, -Label H, -Label A, -Label H ... (одна сцена, одна точка, Ollama без генерации).
+  2. Режим H (схема питания, мин. состояние процессора 100 %), только по решению пользователя:
+       powershell -ExecutionPolicy Bypass -File Experiment-H.ps1 -Apply    — включить (с резервной копией)
+       powershell -ExecutionPolicy Bypass -File Experiment-H.ps1 -Revert   — откат
+  3. Сравнение: powershell -ExecutionPolicy Bypass -File Compare-Results.ps1 -Baseline A <папки CPULab-*>
+     Улучшение засчитывается, только если средний FPS и 1% Low выросли > 2 % и > 2 стандартных ошибок,
+     а P99 не ухудшился.
   START.bat -NoDownload                  — не скачивать PresentMon
   Пересобрать отчёт: powershell -ExecutionPolicy Bypass -File Rebuild-Report.ps1 "<папка результатов>"

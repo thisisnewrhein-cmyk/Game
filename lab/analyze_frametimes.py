@@ -27,7 +27,7 @@ from dataclasses import dataclass, asdict, field
 
 FRAME_COLS = ["FrameTime", "MsBetweenPresents", "msBetweenPresents"]
 GPU_BUSY_COLS = ["GPUBusy", "MsGPUActive", "msGPUActive", "MsGPUBusy"]
-CPU_BUSY_COLS = ["CPUBusy"]
+CPU_BUSY_COLS = ["CPUBusy", "MsCPUBusy"]
 DISPLAY_COLS = ["MsBetweenDisplayChange", "msBetweenDisplayChange", "DisplayedTime"]
 TIME_COLS = ["CPUStartTime", "TimeInSeconds", "CPUStartQPCTime"]
 APP_COLS = ["Application", "ProcessName"]
