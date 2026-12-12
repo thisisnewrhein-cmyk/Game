@@ -9,6 +9,8 @@
 |---|---|
 | `docs/01-исследование.md` | Анализ технологий объединения ядер, патента Intel, турбо, планировщика, гипотезы |
 | `docs/02-план-экспериментов.md` | Матрица режимов A–L (+M, V), протокол замеров, откат, риски — **выполняется только после разрешения** |
+| `docs/03-аудит-BIOS.md` | Разбор аудита BIOS X99-QD4, проверки этапа 2, эксперименты BIOS Б1–Б5 |
+| `diag/Probe-CpuLab.ps1` | Пробы без драйверов: реальная частота по числу активных ядер (Turbo/Unlock), задержка L1–ОЗУ, межъядерная задержка |
 | `diag/Collect-Diagnostics.ps1` | Диагностика ПК (только чтение, без драйверов) → `diagnostics.json` |
 | `lab/analyze_frametimes.py` | Метрики кадров PresentMon и сравнение режимов → JSON / CSV / HTML |
 
@@ -23,6 +25,12 @@ powershell -ExecutionPolicy Bypass -File .\diag\Collect-Diagnostics.ps1 -LoadSec
 ```
 Результат: `Документы\CPULab\diag-<дата>\diagnostics.json`. Дополнительно — журнал HWiNFO64 (Sensors-only → Logging) за те же 30 с:
 температуры, мощность пакета, флаги throttling, частота Uncore, тайминги памяти (этих данных без драйвера не получить).
+
+Затем пробы (игра и тяжёлые программы закрыты, ~2 мин):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\diag\Probe-CpuLab.ps1
+```
 
 ## Шаг 2. Быстрая проверка главной гипотезы (тоже без изменений системы)
 
