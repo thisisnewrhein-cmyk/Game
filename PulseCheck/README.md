@@ -69,3 +69,7 @@ Go 1.23 или новее. Внешних модулей Go нет. PowerShell 7
     GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o PulseCheck.exe .
 
 Для сборки ZIP в Linux из каталога PulseCheck выполните bash package.sh. Понадобятся Go и Python 3. Сборка не подписана. Контрольная сумма позволяет проверить целостность скачанного файла, но не удостоверяет издателя.
+
+## Дополнительная проверка
+
+[PulseCheck Details](cmd/details/README.md) собирает отдельный TXT с подробностями по WHEA, нештатным завершениям работы, коду 28, MariaDB и Центру обновления. Ввод команд не требуется. Готовый ZIP в ветке задачи — [PulseCheck-Details.zip](../release/PulseCheck-Details.zip).
