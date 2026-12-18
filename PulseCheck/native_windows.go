@@ -167,7 +167,7 @@ func (q *query) read() counters {
 
 var (
 	openMap    = kernel.NewProc("OpenFileMappingW")
-	readMemory = kernel.NewProc("ReadProcessMemory")
+	copyMapped = kernel.NewProc("RtlMoveMemory")
 )
 
 // Copy only the public HWiNFO mapping in our own address space. A failed
@@ -187,12 +187,10 @@ func readHW() map[string]float64 {
 		}
 		defer syscall.UnmapViewOfFile(addr)
 		b := make([]byte, n)
-		self, _ := syscall.GetCurrentProcess()
-		var got uintptr
-		ok, _, _ := readMemory.Call(uintptr(self), addr, uintptr(unsafe.Pointer(&b[0])), uintptr(n), uintptr(unsafe.Pointer(&got)))
-		if ok == 0 || got != uintptr(n) {
+		if copyMapped.Find() != nil {
 			return nil
 		}
+		copyMapped.Call(uintptr(unsafe.Pointer(&b[0])), addr, uintptr(n))
 		return b
 	}
 	header := read(44)

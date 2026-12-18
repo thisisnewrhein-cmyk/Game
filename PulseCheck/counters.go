@@ -85,7 +85,10 @@ func procs(raw counters, threads int) map[string]Process {
 		p.Count++
 		p.RAM += mb / 1048576
 		p.CPU += cpu / float64(threads)
-		p.IO += raw["io"][instance] / 1048576
+		if x, ok := raw["io"][instance]; ok {
+			p.IO += x / 1048576
+			p.ION++
+		}
 		p.Handles += int(raw["handles"][instance])
 		cur[key] = p
 	}
@@ -94,22 +97,45 @@ func procs(raw counters, threads int) map[string]Process {
 
 type tracking struct {
 	apps          map[string]Process
+	components    components
 	previous      counters
 	errors, drops int
+	activity      map[string]string
 }
 
 func (t *tracking) update(raw counters, threads int, when string) {
 	if t.apps == nil {
 		t.apps = map[string]Process{}
+		t.components = components{}
+		t.activity = map[string]string{}
 	}
+	t.components.sample(raw, when)
+	var top, ioTop Process
 	for k, cur := range procs(raw, threads) {
+		if cur.CPU > top.CPU {
+			top = cur
+		}
+		if cur.IO > ioTop.IO {
+			ioTop = cur
+		}
 		p := t.apps[k]
 		p.Name = cur.Name
 		p.Count = max(p.Count, cur.Count)
 		p.N++
 		p.RAM += cur.RAM
 		p.CPU += cur.CPU
-		p.IO += cur.IO
+		if cur.ION > 0 {
+			p.IO += cur.IO
+			p.ION++
+		}
+		if p.N == 1 {
+			p.FirstMB = cur.RAM
+			p.FirstCount = cur.Count
+			p.FirstHandles = cur.Handles
+		}
+		p.LastMB = cur.RAM
+		p.LastCount = cur.Count
+		p.LastHandles = cur.Handles
 		if cur.CPU > p.Peak || p.N == 1 {
 			p.Peak = cur.CPU
 			p.Seen = when
@@ -117,6 +143,12 @@ func (t *tracking) update(raw counters, threads int, when string) {
 		p.PeakRAM = max(p.PeakRAM, cur.RAM)
 		p.MaxHandles = max(p.MaxHandles, cur.Handles)
 		t.apps[k] = p
+	}
+	if top.CPU > 0 {
+		t.activity[when] = f("CPU · %s %s%%", top.Name, num(top.CPU))
+	}
+	if ioTop.IO >= .1 {
+		t.activity[when] += f("   Ввод-вывод · %s %s МиБ/с", ioTop.Name, num(ioTop.IO))
 	}
 	for _, k := range []string{"rxErr", "txErr", "rxDrop", "txDrop"} {
 		for id, x := range raw[k] {
@@ -132,10 +164,14 @@ func (t *tracking) update(raw counters, threads int, when string) {
 	t.previous = raw
 }
 func (t *tracking) complete(s *Session) {
+	t.components.complete(s)
+	s.Activity = t.activity
 	for _, p := range t.apps {
 		p.RAM /= float64(p.N)
 		p.CPU /= float64(p.N)
-		p.IO /= float64(p.N)
+		if p.ION > 0 {
+			p.IO /= float64(p.ION)
+		}
 		s.Processes = append(s.Processes, p)
 	}
 	if len(t.previous["rxErr"]) > 0 || len(t.previous["txErr"]) > 0 {
@@ -185,7 +221,7 @@ func hwInfo(b []byte, now int64) map[string]float64 {
 		}
 		cpu := strings.Contains(origin, "cpu")
 		switch {
-		case cpu && u(pos) == 1 && x > 0 && x < 130 && (strings.Contains(label, "cpu package") || strings.Contains(label, "core max") || strings.Contains(label, "tctl/tdie") || strings.HasPrefix(label, "core ")):
+		case cpu && u(pos) == 1 && x > 0 && x < 130 && (strings.Contains(label, "cpu package") || strings.Contains(label, "core max") || strings.Contains(label, "tctl/tdie") || (strings.HasPrefix(label, "core ") && !strings.Contains(label, "distance"))):
 			maximum(v, "cTemp", x)
 		case strings.Contains(origin, "gpu") && u(pos) == 1 && label == "gpu temperature" && x > 0 && x < 130:
 			maximum(v, "gTemp", x)

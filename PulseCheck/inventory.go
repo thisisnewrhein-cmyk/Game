@@ -10,6 +10,16 @@ import (
 //go:embed inventory.ps1
 var inventoryPS string
 
+//go:embed queries.ps1
+var commonPS string
+
+//go:embed events.ps1
+var eventsPS string
+
+func script(body string) string {
+	return commonPS + "\n" + body + "\n" + `[Console]::Write((ConvertTo-Json -InputObject $rows.ToArray() -Depth 3 -Compress))`
+}
+
 type row struct{ Kind, Area, Key, Value, A, B string }
 
 // Gateway is deliberately not stored in the report.
@@ -82,6 +92,22 @@ func (s *Session) inventory(data []byte) (string, error) {
 				s.add(check, a, "Износ · "+k, proof, "Сверьте значение с ресурсом SSD в программе производителя и проверьте резервные копии.")
 			case strings.Contains(v, "LatencyMax") && x >= 1000:
 				s.add(watch, a, "Большая историческая задержка · "+k, proof, "Время события неизвестно. Проверьте свежие ошибки диска и задержки в новой записи.")
+			}
+		case "cpuMax", "cpuBoost":
+			source := "от сети"
+			if k == "DC" {
+				source = "от батареи"
+			}
+			if r.Kind == "cpuMax" {
+				s.fact(a, "Максимум CPU "+source, v+"%")
+				if k == "AC" && n < 100 {
+					s.add(watch, a, "Лимит CPU в схеме питания", "При работе от сети максимум "+v+"%.", "Сверьте с выбранным режимом и частотой под нагрузкой. Значение ниже 100% на части платформ ограничивает Turbo Boost.")
+				}
+			} else {
+				s.fact(a, "Режим ускорения "+source, "Индекс "+v)
+				if k == "AC" && n == 0 {
+					s.add(note, a, "Ускорение CPU отключено в схеме", "Режим Boost от сети — 0.", "Сверьте с желаемым профилем. Сравните измеренную частоту под нагрузкой с номиналом.")
+				}
 			}
 		case "device":
 			sev := check
@@ -184,6 +210,9 @@ func (s *Session) analyzeEvents() {
 			sev = check
 		case e.Level == 2 || e.Count >= 10:
 			sev = watch
+		}
+		if s.Start != "" && e.Last >= s.Start && e.Last <= s.End {
+			title += " · во время замера"
 		}
 		s.add(sev, area, title, f("%s · ID %d · %d событий за период до 14 дней · последнее %s.", e.Provider, id, e.Count, e.Last), action)
 	}

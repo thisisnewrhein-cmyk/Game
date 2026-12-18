@@ -19,25 +19,35 @@ type card struct{ Title, Value, Caption, Color, Points, Unit string }
 type view struct {
 	*Session
 	Counts                    [4]int
+	Series                    []Sample
+	Missing                   int
 	Levels                    []string
 	Charts                    []card
 	Headline, Duration, Scope string
 }
 
 func makeView(s *Session) view {
-	d := view{Session: s, Levels: levels, Headline: "Сильных сигналов не найдено", Duration: f("%d мин %02d с", s.Seconds/60, s.Seconds%60)}
+	d := view{Session: s, Levels: levels, Headline: "По доступным данным превышений нет", Duration: f("%d мин %02d с", s.Seconds/60, s.Seconds%60)}
 	if s.Seconds < 1 {
 		d.Duration = "Короткий снимок"
 	}
 	for _, i := range s.Issues {
 		d.Counts[i.Level]++
 	}
+	for _, src := range s.Sources {
+		if src.Status == "Нет данных" || src.Status == "Частично" {
+			d.Missing++
+		}
+	}
+	if s.Kind != "frames" {
+		d.Series = s.Samples
+	}
 	switch {
 	case d.Counts[urgent] > 0:
 		d.Headline = "Сначала проверьте критичные события"
 	case d.Counts[check] > 0:
 		d.Headline = "Есть сигналы для проверки"
-	case len(s.Stats) == 0:
+	case len(s.Stats) == 0 || (s.Kind == "live" && (len(s.values("cpu")) == 0 || len(s.values("disk")) == 0)):
 		d.Headline = "Мало данных для оценки"
 	case len(s.Issues) > 0:
 		d.Headline = "Есть небольшие отклонения"

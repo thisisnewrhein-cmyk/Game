@@ -19,7 +19,17 @@ h2{font-size:22px;letter-spacing:-.45px;margin:30px 0 4px}h3{font-size:17px;marg
 .totals b{font-size:26px;font-weight:600}.label{gap:8px}.label:before{content:"";width:9px;height:9px;background:var(--dot);border-radius:50%;flex:none}
 .l0{--dot:#fa6b6b;--tag:#a1252d;--tint:#fff0ee}.l1{--dot:#ffb858;--tag:#8e4904;--tint:#fff3dd}.l2{--dot:#76b4ff;--tag:#2856a4;--tint:#eaf1ff}.l3{--dot:#a8c3d7;--tag:#425a70;--tint:#ebf1f5}
 .card,article,details,.empty{background:#fff;border:1px solid #dde4ee;border-radius:15px}
-.charts{margin:15px 0}.card{padding:16px 18px;min-width:0}.card>strong{font-size:28px;display:block;margin:3px 0 4px}.card i{font-size:16px;font-weight:500;font-style:normal}.card svg{display:block;width:100%;height:48px;margin:6px 0}
+.charts{margin:15px 0}@media(min-width:791px){.charts.six{grid-template-columns:repeat(3,minmax(0,1fr))}}
+#track{padding:0 20px 20px}
+#track .row{flex-wrap:wrap}
+#track select{max-width:100%}
+#track .chart{height:142px;position:relative;margin:12px 0 0;background:repeating-linear-gradient(#e9eff7 0 1px,#f8fbff 1px 35px);border-radius:8px;cursor:crosshair}
+.chart svg{width:100%;height:100%;overflow:visible}
+#axis{width:100%;padding:0;accent-color:#2467d0}
+#track p{padding:0;overflow-wrap:anywhere}
+#stamp{font-size:20px;letter-spacing:-.4px}
+#snapshot{line-height:1.75;color:#435875}#loads{font-weight:600;color:#145552}
+@media print{#timeline{display:none}}.card{padding:16px 18px;min-width:0}.card>strong{font-size:28px;display:block;margin:3px 0 4px}.card i{font-size:16px;font-weight:500;font-style:normal}.card svg{display:block;width:100%;height:48px;margin:6px 0}
 .card:only-child{grid-column:1/-1}.toolbar{flex-wrap:wrap;margin:15px 0}.toolbar input{flex:1}
 article{padding:16px 21px;margin:9px 0;overflow-wrap:anywhere;border-left:4px solid var(--dot)}
 article .row{justify-content:start;flex-wrap:wrap;gap:10px}
@@ -45,14 +55,29 @@ td{overflow-wrap:anywhere;min-width:74px}tr:hover td{background:#f6fafc}table.n 
 <p>{{.CPU}}{{if .Threads}} · {{.Threads}} потоков{{end}}{{if .TotalMB}} · {{round .TotalMB}} МиБ ОЗУ{{end}}</p>
 <div class="grid totals">{{range $i,$v:=.Levels}}<button class="l{{$i}}" data-level="{{$i}}" aria-pressed="false"><span class="label">{{$v}}</span><b>{{index $.Counts $i}}</b></button>{{end}}</div>
 </header>
+{{if .Missing}}<p class="muted" style="margin-top:12px">Неполные или недоступные источники · {{.Missing}}. <a style="color:#2256a0" href="#sources">Что не удалось проверить</a></p>{{end}}
 {{if .Charts}}<h2>{{if eq .Kind "frames"}}Плавность{{else}}Пики за время записи{{end}}</h2>
 <p class="muted">{{.Scope}}</p>
-<div class="grid charts">{{range .Charts}}
+<div class="grid charts {{if eq (len .Charts) 6}}six{{end}}">{{range .Charts}}
 <div class="card"><span class="kicker">{{.Title}}</span><strong>{{.Value}} <i>{{.Unit}}</i></strong>
 <svg viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true"><path d="M0 4H200 M0 26H200 M0 48H200" stroke="#e4ebf3" stroke-width="1"/><polygon points="0,49 {{.Points}}200,49" fill="{{.Color}}" opacity=".09"/><polyline points="{{.Points}}" fill="none" stroke="{{.Color}}" stroke-width="2.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>
 <small>{{.Caption}}</small></div>
 {{end}}</div>{{end}}
 {{if eq .Kind "frames"}}<div class="grid">{{range .Facts}}<div class="card"><small>{{.Name}}</small><h3>{{.Value}}</h3></div>{{end}}</div>{{end}}
+{{if and .Series .Stats}}
+<details id="timeline">
+<summary>Разбор по времени</summary>
+<div id="track"><div class="row"><select id="metric" aria-label="Показатель">{{range .Stats}}<option value="{{.Key}}">{{.Title}}{{if .Unit}}, {{.Unit}}{{end}}</option>{{end}}</select>
+<b id="stamp"></b><button id="peak">К пику</button></div>
+<div class="chart" id="trace"><svg viewBox="0 0 1000 140" preserveAspectRatio="none" aria-hidden="true">
+<polyline id="line" stroke="#3263ea" stroke-width="2" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+<line y1="0" y2="140" id="cursor" stroke="#112e48" stroke-dasharray="4 2" vector-effect="non-scaling-stroke"/>
+<circle r="5" id="dot" fill="#087e78"/></svg></div>
+<input type="range" id="axis" aria-label="Выберите замер" min="0" value="0">
+<div class="row muted"><span id="begin"></span><span id="end"></span></div>
+<p id="snapshot"></p><p id="loads"></p>
+<small>Выберите показатель и перемещайте ползунок. Точки расположены по порядку доступных замеров, пропуски исключены. {{if eq .Kind "live"}}Для программ показаны лидеры CPU и ввода-вывода. Совпадение по времени не устанавливает причину.{{end}}</small></div>
+</details>{{end}}
 <section id="results"><h2>Что проверить</h2>
 <p class="muted">Сначала важное. Одиночные всплески и особенности настроек отмечены отдельно. Порог — повод для проверки, не доказательство неисправности.</p>
 <div class="toolbar"><select id="level" aria-label="Важность"><option value="">Все уровни</option>{{range $i,$v:=.Levels}}<option value="{{$i}}">{{$v}}</option>{{end}}</select>
@@ -71,15 +96,44 @@ td{overflow-wrap:anywhere;min-width:74px}tr:hover td{background:#f6fafc}table.n 
 {{range .Stats}}<tr><td>{{.Title}}{{if .Unit}}, {{.Unit}}{{end}}</td><td>{{num .Min}}</td><td>{{num .Mean}}</td><td>{{num .P95}}</td><td><b>{{num .Max}}</b></td><td>{{.PeakTime}}</td><td>{{.N}}</td></tr>{{end}}
 </tbody></table></div></details>{{end}}
 {{if and .Facts (ne .Kind "frames")}}<details><summary>Конфигурация и сведения · {{len .Facts}}</summary><div class="scroll"><table><thead><tr><th>Раздел</th><th>Показатель</th><th>Значение</th></tr></thead><tbody>{{range .Facts}}<tr><td>{{.Area}}</td><td>{{.Name}}</td><td>{{.Value}}</td></tr>{{end}}</tbody></table></div></details>{{end}}
+{{if .Components}}<details><summary>Логические процессоры и диски · {{len .Components}} рядов</summary>
+<p class="muted">Номера взяты из счётчиков Windows. Для каждого показателя сначала перечислены самые высокие пики. Средний отклик диска рассчитан по точкам наблюдения, включая простой.</p>
+<div class="scroll"><table class="n"><thead><tr><th>Источник</th><th>Метрика</th><th>Среднее</th><th>Пик</th><th>Первый пик</th><th>N</th></tr></thead><tbody>{{range .Components}}<tr><td>{{.Device}}</td><td>{{.Caption}}</td><td>{{num .Mean}} {{.Unit}}</td><td>{{num .Peak}} {{.Unit}}</td><td>{{.When}}</td><td>{{.N}}</td></tr>{{end}}</tbody></table></div></details>{{end}}
 {{if .Processes}}<details><summary>Программы · {{len .Processes}} групп</summary>
 <p class="muted">Сгруппированы по имени. Средние за время присутствия. Число процессов и память — максимумы группы. Общие страницы могут учитываться несколько раз. Ввод-вывод включает сеть и файлы.</p>
-<div class="scroll"><table class="n"><thead><tr><th>Программа</th><th>Кол-во</th><th>CPU, %</th><th>Пик CPU, %</th><th>Память, МиБ</th><th>Ввод-вывод, МиБ/с</th><th>N</th></tr></thead><tbody>{{range .Processes}}<tr><td>{{.Name}}</td><td>{{.Count}}</td><td>{{num .CPU}}</td><td>{{num .Peak}}</td><td>{{round .PeakRAM}}</td><td>{{num .IO}}</td><td>{{.N}}</td></tr>{{end}}</tbody></table></div></details>{{end}}
+<div class="scroll"><table class="n"><thead><tr><th>Программа</th><th>Кол-во</th><th>CPU, %</th><th>Пик CPU, %</th><th>Память, МиБ</th><th>Ввод-вывод, МиБ/с</th><th>N</th></tr></thead><tbody>{{range .Processes}}<tr><td>{{.Name}}</td><td>{{.Count}}</td><td>{{num .CPU}}</td><td>{{num .Peak}}</td><td>{{round .PeakRAM}}</td><td>{{if .ION}}{{num .IO}}{{else}}—{{end}}</td><td>{{.N}}</td></tr>{{end}}</tbody></table></div></details>{{end}}
 {{if .Events}}<details><summary>Журналы Windows · {{len .Events}} групп</summary><div class="scroll"><table><thead><tr><th>Источник</th><th>ID</th><th>Уровень</th><th>Число</th><th>Последнее</th></tr></thead><tbody>{{range .Events}}<tr><td>{{.Provider}}</td><td>{{.ID}}</td><td>{{.Level}}</td><td>{{.Count}}</td><td>{{.Last}}</td></tr>{{end}}</tbody></table></div></details>{{end}}
-<details open><summary>Источники и пропуски</summary><div class="scroll"><table><thead><tr><th>Источник</th><th>Статус</th><th>Комментарий</th></tr></thead><tbody>{{range .Sources}}<tr><td>{{.Name}}</td><td class="{{if eq .Status "Есть"}}good{{else}}partial{{end}}">{{.Status}}</td><td>{{.Detail}}</td></tr>{{end}}</tbody></table></div></details>
+<details id="sources" open><summary>Источники и пропуски</summary><div class="scroll"><table><thead><tr><th>Источник</th><th>Статус</th><th>Комментарий</th></tr></thead><tbody>{{range .Sources}}<tr><td>{{.Name}}</td><td class="{{if eq .Status "Есть"}}good{{else}}partial{{end}}">{{.Status}}</td><td>{{.Detail}}</td></tr>{{end}}</tbody></table></div></details>
 <footer class="muted">PulseCheck · CPU Optimization Lab. Отчёт не отправляется автоматически. В нём могут быть названия приложений и оборудования. Отсутствие данных не означает исправность. Сравнивайте повторные замеры в одинаковых условиях.</footer>
 </main>
 <script>
 const el=id=>document.getElementById(id),items=[...document.querySelectorAll('article')],tops=[...document.querySelectorAll('[data-level]')];
+{{if and .Series .Stats}}
+const points={{.Series}},leaders={{.Activity}}||{},metrics={{.Stats}},axis=el('axis'),sel=el('metric');
+const fmt=x=>x.toLocaleString('ru-RU',{maximumFractionDigits:3});
+let data=[],pos=[],maxIndex=0;
+function focusPoint(index){
+ axis.value=index;
+ const [x,y]=pos[index],pt=data[index],m=metrics[sel.selectedIndex];
+ el('stamp').textContent=pt.Time+' · '+fmt(pt.V[sel.value])+' '+m.Unit;
+ el('dot').setAttribute('cx',x);el('dot').setAttribute('cy',y);
+ el('cursor').setAttribute('x1',x);el('cursor').setAttribute('x2',x);
+ el('snapshot').textContent=metrics.filter(o=>Object.hasOwn(pt.V,o.Key)).map(o=>o.Title+' '+fmt(pt.V[o.Key])+' '+o.Unit).join('   ·   ');
+ el('loads').textContent=leaders[pt.Time]||'';
+}
+function chart(){
+ data=points.filter(p=>Object.hasOwn(p.V,sel.value));
+ const values=data.map(p=>p.V[sel.value]),max=Math.max(...values),min=Math.min(...values);
+ maxIndex=values.indexOf(max);
+ pos=values.map((y,i)=>[data.length===1?500:1000*i/(data.length-1),max===min?70:132-(y-min)*124/(max-min)]);
+ el('line').setAttribute('points',pos.map(v=>v.join(',')).join(' '));
+ el('begin').textContent=data[0].Time;el('end').textContent=data[data.length-1].Time;
+ axis.max=data.length-1;focusPoint(maxIndex);
+}
+chart();sel.oninput=chart;el('peak').onclick=()=>focusPoint(maxIndex);
+axis.oninput=()=>focusPoint(Number(axis.value));
+el('trace').onclick=ev=>{const r=el('trace').getBoundingClientRect();focusPoint(Math.max(0,Math.min(data.length-1,Math.round((ev.clientX-r.left)/r.width*(data.length-1)))))};
+{{end}}
 const area=el('area'),level=el('level'),search=el('search');
 [...new Set(items.map(x=>x.dataset.area))].sort().forEach(x=>area.add(new Option(x,x)));
 function filter(){

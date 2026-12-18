@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -38,6 +39,10 @@ type Process struct {
 	Count, N                    int
 	CPU, Peak, RAM, IO, PeakRAM float64
 	Handles, MaxHandles         int
+	ION                         int
+	FirstMB, LastMB             float64
+	FirstHandles, LastHandles   int
+	FirstCount, LastCount       int
 	Seen                        string
 }
 type Statistic struct {
@@ -60,7 +65,6 @@ var metrics = []Metric{
 	{"gTemp", "Температура GPU", "°C"}, {"power", "Мощность CPU", "Вт"}, {"effective", "Эффективная частота, макс.", "МГц"},
 	{"throttle", "Термоограничение CPU", ""}, {"down", "Приём, пик интерфейса", "Мбит/с"}, {"up", "Отдача, пик интерфейса", "Мбит/с"},
 	{"lan", "Шлюз", "мс"}, {"wan", "1.1.1.1", "мс"}, {"gap", "Интервал замера", "с"},
-	{"frames", "Время кадра", "мс"},
 }
 
 type Session struct {
@@ -70,11 +74,15 @@ type Session struct {
 	Facts                          []Fact
 	Sources                        []Source
 	Samples                        []Sample
+	FrameMS                        []float64 `json:",omitempty"`
 	Last                           map[string]float64
 	Processes                      []Process
 	Events                         []Event
 	Issues                         []Issue
 	Stats                          []Statistic
+	Activity                       map[string]string `json:",omitempty"`
+	Start, End                     string
+	Components                     []Component
 }
 
 func (s *Session) add(level int, area, title, proof, action string) {
@@ -89,6 +97,9 @@ func (s *Session) src(name, status, detail string) {
 	s.Sources = append(s.Sources, Source{name, status, detail})
 }
 func (s *Session) values(k string) []float64 {
+	if k == "frames" {
+		return s.FrameMS
+	}
 	var out []float64
 	for _, p := range s.Samples {
 		if v, ok := p.V[k]; ok {
@@ -107,6 +118,9 @@ func quantile(sorted []float64, q float64) float64 {
 }
 func f(format string, a ...any) string { return fmt.Sprintf(format, a...) }
 func num(v float64) string {
+	if v != 0 && math.Abs(v) < 1 {
+		return strings.ReplaceAll(strconv.FormatFloat(math.Round(v*1000)/1000, 'f', -1, 64), ".", ",")
+	}
 	return strings.ReplaceAll(strings.TrimSuffix(f("%.1f", v), ".0"), ".", ",")
 }
 func (s *Session) finish() {
@@ -132,6 +146,7 @@ func (s *Session) finish() {
 	}
 	if s.Kind != "frames" {
 		s.analyzeLoad()
+		s.minor()
 		s.analyzeProcesses()
 		s.analyzeNetwork()
 		s.analyzeEvents()

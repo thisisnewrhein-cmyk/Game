@@ -92,7 +92,7 @@ func (s *Session) analyzeLoad() {
 			if r.key == "commit" && st.Max >= 98 {
 				level = check
 			}
-			s.add(level, r.area, r.title, f("Пик %s %s в %s. Порог %s %s достигнут в %d из %d замеров, подряд до %d.", num(st.Max), st.Unit, st.PeakTime, num(r.threshold), st.Unit, hits, st.N, longest), r.reason)
+			s.add(level, r.area, r.title, f("Пик %s %s в %s. Порог %s %s достигнут в %d из %d замеров, подряд до %d.", num(st.Max), st.Unit, s.location(r.key, st.PeakTime, st.Max), num(r.threshold), st.Unit, hits, st.N, longest), r.reason)
 		}
 	}
 	if s.Kind == "pulse" {
@@ -139,7 +139,15 @@ func (s *Session) analyzeProcesses() {
 			s.add(note, "Программы", p.Name+" · большой рабочий набор", f("До %s ГиБ суммарно, максимум %d процессов. Общие страницы могут учитываться повторно.", num(p.PeakRAM/1024), p.Count), "Сравните тот же сценарий без лишних вкладок или экземпляров. Сам объём не доказывает нехватку ОЗУ.")
 		}
 		if p.IO >= 10 {
-			s.add(note, "Программы", p.Name+" · активный ввод-вывод", f("%s МиБ/с в среднем по доступным точкам (%d). Включает сеть и файлы.", num(p.IO), p.N), "Сверьте с передачей данных и очередью диска. Это не скорость записи на SSD.")
+			s.add(note, "Программы", p.Name+" · активный ввод-вывод", f("%s МиБ/с в среднем по доступным точкам (%d). Включает сеть и файлы.", num(p.IO), p.ION), "Сверьте с передачей данных и очередью диска. Это не скорость записи на SSD.")
+		}
+		if p.N >= 120 && p.FirstCount == p.LastCount && p.FirstCount == p.Count {
+			if p.LastMB > p.FirstMB+256 && p.LastMB > 1.3*p.FirstMB {
+				s.add(note, "Программы", p.Name+" · рост памяти за замер", f("Рабочий набор с %s до %s МиБ при одинаковом числе экземпляров.", num(p.FirstMB), num(p.LastMB)), "Понаблюдайте в простое после завершения операции. Кэширование и смена процессов могут объяснить рост.")
+			}
+			if p.LastHandles > p.FirstHandles+200 && p.LastHandles > p.FirstHandles*2 && p.FirstHandles > 0 {
+				s.add(note, "Программы", p.Name+" · рост числа дескрипторов", f("С %d до %d за время присутствия группы.", p.FirstHandles, p.LastHandles), "Повторите без открытия новых окон. Устойчивый рост требует проверки, одно сравнение не подтверждает утечку.")
+			}
 		}
 		if p.MaxHandles >= 10000 {
 			s.add(note, "Программы", p.Name+" · много дескрипторов", f("До %d в группе.", p.MaxHandles), "Проверьте динамику при неизменной нагрузке. Одно число не доказывает утечку.")

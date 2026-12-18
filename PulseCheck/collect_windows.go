@@ -36,24 +36,8 @@ func memStatus() (float64, float64) {
 }
 func collectLocal(seconds int, network bool) (*Session, error) {
 	s := &Session{Kind: "live", Mode: "Диагностика Windows", Date: time.Now().Format("02.01.2006 · 15:04:05")}
-	fmt.Println("  1/3  Windows, накопители, устройства и журналы за 14 дней…")
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	ps := filepath.Join(systemPath(), "WindowsPowerShell", "v1.0", "powershell.exe")
-	cmd := exec.CommandContext(ctx, ps, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", inventoryPS)
-	var gw string
-	data, err := cmd.Output()
-	if err == nil {
-		gw, err = s.inventory(data)
-	}
-	if err != nil {
-		why := "Нет ответа Windows PowerShell. Проверьте доступность CIM и журналов."
-		if ctx.Err() != nil {
-			why = "Лимит ожидания 90 с. Проверьте состояние WMI и журналов."
-		}
-		s.src("Инвентаризация Windows", "Нет данных", why)
-		fmt.Println("       Инвентаризация недоступна, продолжаю измерения.")
-	}
+	fmt.Println("  1/3  Windows, накопители и устройства…")
+	gw := s.queryWindows("Инвентаризация Windows", inventoryPS)
 	if s.Threads == 0 {
 		s.Threads = runtime.NumCPU()
 	}
@@ -63,6 +47,9 @@ func collectLocal(seconds int, network bool) (*Session, error) {
 	}
 	if network && gw == "" {
 		s.src("Шлюз", "Нет данных", "Не найден маршрут IPv4 на физическом адаптере.")
+	}
+	if network {
+		s.src("ICMP", "Есть", "Проба раз в пять точек, тайм-аут 350 мс. Пропущенные ответы учитываются отдельно.")
 	}
 	if !network {
 		s.src("ICMP", "Пропущено", "Локальный режим. К внешним адресам нет запросов.")
@@ -81,7 +68,9 @@ func collectLocal(seconds int, network bool) (*Session, error) {
 	signal.Notify(signals, os.Interrupt)
 	defer signal.Stop(signals)
 	fmt.Printf("  2/3  Наблюдение · %d с. Пользуйтесь ПК как обычно.\n       Ctrl+C завершит замер досрочно с сохранением.\n", seconds)
+	initialCPU := cpuTimes()
 	start := time.Now()
+	s.Start = start.Format("2006-01-02 15:04:05")
 	prev := start
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -103,6 +92,15 @@ loop:
 			}
 		}
 		v := summarize(raw, s.TotalMB)
+		if _, ok := v["cpu"]; !ok {
+			current := cpuTimes()
+			if initialCPU.total != 0 && current.total > initialCPU.total && current.idle >= initialCPU.idle {
+				v["cpu"] = max(0, 100-100*float64(current.idle-initialCPU.idle)/float64(current.total-initialCPU.total))
+			}
+			initialCPU = current
+		} else {
+			initialCPU = times{}
+		}
 		if _, ok := v["ram"]; !ok {
 			if total, avail := memStatus(); total > 0 {
 				v["ram"] = 100 * (total - avail) / total
@@ -140,8 +138,10 @@ loop:
 			break
 		}
 	}
-	fmt.Println("\n  3/3  Проверка отклонений и подготовка отчёта…")
+	fmt.Println("\n  3/3  Журналы, проверка отклонений и подготовка отчёта…")
 	s.Seconds = int(time.Since(start).Round(time.Second) / time.Second)
+	s.End = time.Now().Format("2006-01-02 15:04:05")
+	s.queryWindows("Журналы Windows", eventsPS)
 	t.complete(s)
 	if s.Seconds < seconds {
 		s.add(note, "Замер", "Наблюдение остановлено досрочно", f("Собрано %d из %d с.", s.Seconds, seconds), "Для оценки редких событий запишите полную сессию.")
@@ -186,4 +186,36 @@ loop:
 	}
 	s.src("Время кадра", "Пропущено", "Для анализа FPS перетащите CSV PresentMon на PulseCheck.exe. Этот замер не подключается к игре.")
 	return s, nil
+}
+
+func (s *Session) queryWindows(section, body string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	ps := filepath.Join(systemPath(), "WindowsPowerShell", "v1.0", "powershell.exe")
+	cmd := exec.CommandContext(ctx, ps, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script(body))
+	var gw string
+	data, err := cmd.Output()
+	if err == nil {
+		gw, err = s.inventory(data)
+	}
+	if err != nil {
+		why := "Нет ответа Windows PowerShell. Проверьте доступность CIM и журналов."
+		if ctx.Err() != nil {
+			why = "Лимит ожидания 90 с. Проверьте состояние WMI и журналов."
+		}
+		s.src(section, "Нет данных", why)
+		fmt.Println("       Раздел недоступен, остальные данные сохранятся.")
+	}
+	return gw
+}
+
+type times struct{ total, idle uint64 }
+
+func cpuTimes() times {
+	var idle, kernelTime, user uint64
+	r, _, _ := kernel.NewProc("GetSystemTimes").Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernelTime)), uintptr(unsafe.Pointer(&user)))
+	if r == 0 {
+		return times{}
+	}
+	return times{kernelTime + user, idle}
 }

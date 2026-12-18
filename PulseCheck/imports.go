@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/csv"
 	"errors"
-	"fmt"
+
 	"io"
 	"math"
 	"path/filepath"
@@ -25,7 +25,8 @@ func readPulse(raw string) (*Session, error) {
 	if len(lines) < 5 || !strings.HasPrefix(lines[0], "Пульс ПК") {
 		return nil, errors.New("нужен TXT «Пульс ПК» в UTF-8 или CSV PresentMon")
 	}
-	s := &Session{Kind: "pulse", Mode: "Импорт «Пульс ПК»", Date: strings.TrimSpace(strings.SplitN(lines[0], "/", 2)[len(strings.SplitN(lines[0], "/", 2))-1]), Last: map[string]float64{}}
+	_, stamp, _ := strings.Cut(lines[0], "/")
+	s := &Session{Kind: "pulse", Mode: "Импорт «Пульс ПК»", Date: strings.TrimSpace(stamp), Last: map[string]float64{}}
 	s.CPU = strings.TrimSpace(strings.SplitN(lines[1], "/", 2)[0])
 	match := func(re string) []string { return regexp.MustCompile(re).FindStringSubmatch(raw) }
 	if m := match(`логических процессоров +(\d+)`); m != nil {
@@ -67,7 +68,7 @@ func readPulse(raw string) (*Session, error) {
 			key := strings.ToLower(m[1])
 			p := groups[key]
 			if p == nil {
-				p = &Process{Name: m[1], N: 1}
+				p = &Process{Name: m[1], N: 1, ION: 1}
 				groups[key] = p
 			}
 			p.Count++
@@ -105,6 +106,7 @@ func readPulse(raw string) (*Session, error) {
 	if !first.IsZero() {
 		if end, err := time.Parse("2006 02.01 15:04:05", strings.Join(strings.Fields(s.Date), " ")); err == nil && end.After(last) {
 			last = end
+			s.Date = end.Format("02.01.2006 · 15:04:05")
 		}
 		s.Seconds = int(last.Sub(first).Seconds())
 	}
@@ -114,7 +116,7 @@ func readPulse(raw string) (*Session, error) {
 	for _, p := range groups {
 		s.Processes = append(s.Processes, *p)
 	}
-	s.src("Пульс ПК", "Есть", f("%d строк нагрузки · %d процессов · %d сетевых проб. Пики за минуту не отражают среднюю нагрузку.", len(s.Samples), nProc, len(probes)))
+	s.src("Пульс ПК", "Есть", f("Строк нагрузки — %d · процессов — %d · сетевых проб — %d. Пики за минуту не отражают среднюю нагрузку.", len(s.Samples), nProc, len(probes)))
 	s.Samples = append(s.Samples, probes...)
 	s.src("Windows и датчики", "Нет данных", "В TXT нет журналов Windows, SMART, частот, температур, модели GPU и времён кадров. Для них нужен новый замер.")
 	if s.Seconds < 300 {
@@ -202,26 +204,38 @@ func readFrames(raw string) (*Session, error) {
 	if main == nil || len(main.times) < 3 {
 		return nil, errors.New("в CSV недостаточно положительных интервалов кадров")
 	}
-	s := &Session{Kind: "frames", Mode: "Кадры PresentMon", Date: "Импорт CSV", CPU: main.name}
+	s := &Session{Kind: "frames", Mode: "Кадры PresentMon", Date: "Импорт CSV", CPU: main.name, FrameMS: main.times}
 	times := main.times
 	n := len(times)
 	sorted := append([]float64(nil), times...)
 	sort.Float64s(sorted)
 	median := quantile(sorted, .5)
 	slow := 0
+	minor := 0
+	firstMinor := ""
+	maxTime := ""
 	long := 0
 	sum := 0.
 	for _, t := range times {
 		sum += t
 		if t > median*2 {
 			slow++
+		} else if t >= median*1.35 && t-median >= 3 && t < 50 {
+			minor++
+			if firstMinor == "" {
+				firstMinor = f("%.3f с", sum/1000)
+			}
+		}
+		if t == sorted[n-1] && maxTime == "" {
+			maxTime = f("%.3f с", sum/1000)
 		}
 		if t >= 50 {
 			long++
 		}
-		s.Samples = append(s.Samples, Sample{fmt.Sprintf("%.3f с", sum/1000), map[string]float64{"frames": t}})
+
 	}
 	s.Seconds = int(math.Round(sum / 1000))
+	s.Stats = append(s.Stats, Statistic{"frames", "Время кадра", "мс", n, sorted[0], sum / float64(n), quantile(sorted, .95), sorted[n-1], maxTime})
 	low := func(p float64) float64 {
 		count := max(1, int(float64(n)*p))
 		m := 0.
@@ -238,12 +252,15 @@ func readFrames(raw string) (*Session, error) {
 	}
 	s.fact("Кадры", "Медиана / P99 / P99,9", f("%s / %s / %s мс", num(median), num(quantile(sorted, .99)), num(quantile(sorted, .999))))
 	s.fact("Кадры", "Длинные кадры", f("Более 2× медианы — %d. От 50 мс — %d", slow, long))
+	if minor > 0 {
+		s.add(note, "Кадры", "Небольшие перепады времени кадра", f("%d интервалов на 35–100%% и хотя бы на 3 мс длиннее медианы, но короче 50 мс. Первый — %s.", minor, firstMinor), "Проверьте, заметны ли перепады на мониторе, и сравните повторный проход с тем же лимитом FPS.")
+	}
 	if slow > 0 || long > 0 {
 		level := watch
 		if slow*100 >= n || long*100 >= n {
 			level = check
 		}
-		s.add(level, "Кадры", "Неравномерная подача кадров", f("%d из %d длиннее двойной медианы. Максимум %s мс.", slow, n, num(sorted[n-1])), "Сравните ту же сцену после прогрева шейдеров. Уберите из замера меню и загрузку.")
+		s.add(level, "Кадры", "Длинные кадры", f("%d из %d длиннее двойной медианы, %d от 50 мс. Максимум %s мс на отметке %s.", slow, n, long, num(sorted[n-1]), maxTime), "Сравните ту же сцену после прогрева шейдеров. Уберите из замера меню и загрузку.")
 	}
 	if n < 1000 || sum < 60000 {
 		s.add(note, "Кадры", "Короткая выборка", f("%d интервалов за %s с", n, num(sum/1000)), "Для оценки редких просадок запишите ещё 2–3 минуты.")

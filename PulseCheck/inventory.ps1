@@ -1,25 +1,3 @@
-# Embedded read-only Windows PowerShell 5.1 queries. No input from files or users.
-$ErrorActionPreference = 'Stop'
-$WarningPreference = 'SilentlyContinue'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$rows = [Collections.Generic.List[object]]::new()
-function Row($kind, $area, $key, $value, $a='', $b='') {
-    $rows.Add([ordered]@{ Kind="$kind"; Area="$area"; Key="$key"; Value="$value"; A="$a"; B="$b" })
-}
-function Probe($label, [scriptblock]$body) {
-    try {
-        $count = $rows.Count
-        $null = & $body
-        if ($count -eq $rows.Count) { Row source $label 'Нет данных' 'Пустой ответ' }
-        else { Row source $label 'Есть' 'Запрос завершён' }
-    } catch {
-        $status = if ($rows.Count -gt $count) {'Частично'} else {'Нет данных'}
-        Row source $label $status $_.Exception.GetType().Name
-    }
-}
-function Cim($class) { Get-CimInstance -ClassName $class -OperationTimeoutSec 10 }
-function N($v) { if ($null -ne $v) { ([double]$v).ToString('0.###',[cultureinfo]::InvariantCulture) } }
 Probe 'Windows' {
     $os=Cim Win32_OperatingSystem
     if ($os) {
@@ -111,11 +89,12 @@ Probe 'Сетевые адаптеры' {
         if ($iface) { Row mtu 'Сеть' 'MTU IPv4' $iface.NlMtu }
     }
     # The gateway is used only in RAM for the explicitly selected ICMP mode.
-    $routes=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 | Where-Object { $physical.ifIndex -contains $_.ifIndex -and $_.NextHop -ne '0.0.0.0' } | Sort-Object { $_.RouteMetric + $_.InterfaceMetric })
+    $routes=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 | Where-Object { $physical.ifIndex -contains $_.InterfaceIndex -and $_.NextHop -ne '0.0.0.0' } | Sort-Object { $_.RouteMetric + $_.InterfaceMetric })
     if ($routes.Count -gt 0) { Row route '' '' $routes[0].NextHop }
 }
 Probe 'Автозагрузка' {
-    Row startup 'Система' 'Записей автозагрузки WMI' @(Cim Win32_StartupCommand).Count
+    $startup = @(Cim Win32_StartupCommand)
+    Row startup 'Система' 'Записей автозагрузки WMI' $startup.Count
 }
 Probe 'Обслуживание Windows' {
     $needed=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
@@ -130,16 +109,19 @@ Probe 'Microsoft Defender' {
     if ($mp -and $mp.AntivirusEnabled) { Row signature 'Система' 'Возраст баз Defender, дней' $mp.AntivirusSignatureAge }
     elseif ($mp) { Row fact 'Система' 'Microsoft Defender' 'Не активен, возможен другой антивирус' }
 }
-foreach ($log in 'System','Application') {
-    Probe "Журнал $log" {
-        $filter=@{LogName=$log;StartTime=(Get-Date).AddDays(-14);Level=1,2,3}
-        try { $events=@(Get-WinEvent -FilterHashtable $filter -MaxEvents 3001) }
-        catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {$events=@()} else {throw} }
-        Row log 'Журналы' $log $events.Count
-        $events | Select-Object -First 3000 | Group-Object ProviderName,Id,Level | ForEach-Object {
-            $event=$_.Group[0]
-            Row event $event.ProviderName $event.Id $_.Count $event.Level $event.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+Probe 'Пределы CPU в активной схеме' {
+    # Query configured limits for both AC and battery. No powercfg changes.
+    $ns='root/cimv2/power'
+    $active=Get-CimInstance -Namespace $ns -ClassName Win32_PowerPlan -Filter 'IsActive=True' -OperationTimeoutSec 6
+    if ($active.InstanceID -match '\{[0-9a-f-]{36}\}') {
+        $planId=$Matches[0]
+        $settings=Get-CimInstance -Namespace $ns -ClassName Win32_PowerSettingDataIndex -OperationTimeoutSec 8
+        foreach ($setting in $settings) {
+            if ($setting.InstanceID -notlike "*$planId*") {continue}
+            if ($setting.InstanceID -match '\\+(AC|DC)\\+\{(bc5038f7-23e0-4960-96da-33abaf5935ec|be337238-0d82-4146-a960-4f3749d470c7)\}$') {
+                $kind = if ($Matches[2] -like 'bc*') { 'cpuMax' } else { 'cpuBoost' }
+                if ($null -ne $setting.SettingIndexValue) { Row $kind 'Питание' $Matches[1] $setting.SettingIndexValue }
+            }
         }
     }
 }
-[Console]::Write((ConvertTo-Json -InputObject $rows.ToArray() -Depth 3 -Compress))
